@@ -32,29 +32,6 @@ elif STRING_CONEXAO.startswith("postgresql://"):
 
 engine = create_engine(STRING_CONEXAO, connect_args={"sslmode": "require"})
 
-# Fiz essa consulta inicial bem leve só para descobrir as datas limites e preencher os filtros sem pesar
-try:
-    with engine.connect() as conexao:
-        df_meta = pd.read_sql("SELECT MIN(DATE(criado_em)) as min_date, MAX(DATE(criado_em)) as max_date, MAX(anos_cdl) as max_cdl FROM leads", conexao)
-        df_filtros_db = pd.read_sql("SELECT DISTINCT estado, rota, trailer FROM leads", conexao)
-except Exception as e:
-    st.error(f"Erro ao ligar à base de dados: {e}")
-    st.stop()
-
-# Caso o banco ainda esteja vazio, prefiro avisar na tela e interromper a execução por aqui mesmo
-if pd.isnull(df_meta['min_date'][0]):
-    st.warning("Nenhum dado encontrado na base de dados. Ligue o robô gerador primeiro.")
-    st.stop()
-
-min_date = df_meta['min_date'][0]
-max_date = df_meta['max_date'][0]
-max_cdl = int(df_meta['max_cdl'][0]) if pd.notnull(df_meta['max_cdl'][0]) else 40
-
-# Separo em listas os valores únicos que existem no banco para alimentar as caixas de seleção
-estados_com_dados = df_filtros_db['estado'].dropna().unique().tolist()
-rotas_com_dados = sorted(df_filtros_db['rota'].dropna().unique().tolist())
-trailers_com_dados = sorted(df_filtros_db['trailer'].dropna().unique().tolist())
-
 # Montei esse dicionário para agrupar as siglas dos estados americanos nas suas regiões geográficas
 MAPEAMENTO_REGIOES = {
     "CA": "West", "OR": "West", "WA": "West", "AK": "West", "HI": "West", "NV": "West", "ID": "West", "UT": "West", "MT": "West", "WY": "West", "CO": "West",
@@ -63,6 +40,117 @@ MAPEAMENTO_REGIOES = {
     "CT": "Northeast", "ME": "Northeast", "MA": "Northeast", "NH": "Northeast", "NJ": "Northeast", "NY": "Northeast", "PA": "Northeast", "RI": "Northeast", "VT": "Northeast", "DE": "Northeast", "MD": "Northeast",
     "AL": "Southeast", "FL": "Southeast", "GA": "Southeast", "KY": "Southeast", "MS": "Southeast", "NC": "Southeast", "SC": "Southeast", "TN": "Southeast", "VA": "Southeast", "WV": "Southeast", "AR": "Southeast", "LA": "Southeast"
 }
+
+# Aqui eu centralizo a camada de Transformação (ETL), limpando sujeiras do banco antes de alimentar os filtros e gráficos
+def executar_pipeline_etl(df_raw):
+    auditoria = {
+        "brutos": len(df_raw),
+        "duplicados": 0,
+        "textos_padronizados": 0,
+        "numeros_corrigidos": 0,
+        "outliers_tratados": 0
+    }
+    if df_raw.empty:
+        return df_raw, auditoria
+
+    df = df_raw.copy()
+
+    # 1. Deduplicação (remove reenvios duplicados do mesmo lead no mesmo instante)
+    antes_dedup = len(df)
+    df = df.drop_duplicates(subset=['nome', 'estado', 'criado_em']).copy()
+    auditoria["duplicados"] = antes_dedup - len(df)
+
+    # 2. Padronização de textos e tratamento de nulos disfarçados ("N/A", "", "null")
+    nome_limpo = df['nome'].astype(str).str.strip().str.title()
+    estado_limpo = df['estado'].astype(str).str.strip().str.upper()
+
+    mapa_trailer = {'dry van': 'Dry Van', 'flatbed': 'Flatbed', 'reefer': 'Reefer'}
+    trailer_limpo = df['trailer'].astype(str).str.strip().str.lower().map(mapa_trailer).fillna('Dry Van')
+
+    mapa_rota = {'otr': 'OTR', 'regional': 'Regional', 'local': 'Local'}
+    rota_limpa = df['rota'].astype(str).str.strip().str.lower().map(mapa_rota).fillna('OTR')
+
+    dor_str = df['dor_cliente'].astype(str).str.strip()
+    mask_nulo_disfarcado = dor_str.str.lower().isin(['', 'n/a', 'na', 'null', 'none', 'nan'])
+    dor_limpa = np.where(mask_nulo_disfarcado, 'Outros', dor_str)
+
+    # Conto quantas linhas precisaram de ajuste textual
+    mask_texto_sujo = (
+        (df['nome'].astype(str) != nome_limpo) |
+        (df['estado'].astype(str) != estado_limpo) |
+        (df['trailer'].astype(str) != trailer_limpo) |
+        (df['rota'].astype(str) != rota_limpa) |
+        mask_nulo_disfarcado
+    )
+    auditoria["textos_padronizados"] = int(mask_texto_sujo.sum())
+
+    df['nome'] = nome_limpo
+    df['estado'] = estado_limpo
+    df['trailer'] = trailer_limpo
+    df['rota'] = rota_limpa
+    df['dor_cliente'] = dor_limpa
+
+    # 3. Saneamento numérico (sinal invertido, valores fora do limite físico e milhagem zerada)
+    mask_num_invalido = (df['anos_cdl'] < 0) | (df['anos_cdl'] > 45) | (df['milhas'] <= 0) | (df['folgas'] < 0) | (df['folgas'] > 28)
+    auditoria["numeros_corrigidos"] = int(mask_num_invalido.sum())
+
+    df['anos_cdl'] = df['anos_cdl'].abs().clip(upper=45)
+    df['folgas'] = df['folgas'].abs().clip(upper=28)
+
+    # Para milhas negativas inverto o sinal; para milhas zeradas imputo a mediana da respectiva rota
+    df['milhas'] = df['milhas'].abs()
+    mediana_milhas_rota = df['milhas'].where(df['milhas'] > 0).groupby(df['rota']).transform('median')
+    df['milhas'] = np.where(df['milhas'] == 0, mediana_milhas_rota.fillna(2000), df['milhas']).astype(int)
+
+    # 4. Tratamento de outliers salariais (typos como $89.000 ou valores <= $0)
+    mask_outlier_sal = (df['expectativa_ganho'] <= 0) | (df['expectativa_ganho'] > 10000)
+    auditoria["outliers_tratados"] = int(mask_outlier_sal.sum())
+
+    mediana_exp_rota = df['expectativa_ganho'].where(~mask_outlier_sal).groupby(df['rota']).transform('median')
+    df['expectativa_ganho'] = np.where(mask_outlier_sal, mediana_exp_rota.fillna(2000.0), df['expectativa_ganho']).round(2)
+
+    # 5. Recálculo da previsão de ganho após a limpeza para garantir consistência financeira
+    mult_t = np.where(df['trailer'] == 'Dry Van', 0.83, np.where(df['trailer'] == 'Flatbed', 1.30, 1.10))
+    mult_r = np.where(df['rota'] == 'OTR', 1.20, np.where(df['rota'] == 'Regional', 0.90, 0.65))
+    df['previsao_ganho'] = ((df['milhas'] * mult_t * mult_r) * (1 - (df['folgas'] * 0.05))).round(2)
+
+    return df, auditoria
+
+# Extraio os dados brutos do PostgreSQL (Camada Bronze) e aplico o pipeline de ETL (Camada Silver)
+try:
+    with engine.connect() as conexao:
+        df_bruto = pd.read_sql("SELECT * FROM leads", conexao)
+except Exception as e:
+    st.error(f"Erro ao ligar à base de dados: {e}")
+    st.stop()
+
+if df_bruto.empty:
+    st.warning("Nenhum dado encontrado na base de dados. Ligue o robô gerador primeiro.")
+    st.stop()
+
+# Rodo o ETL antes de montar os filtros para que os menus não exibam estados, rotas ou equipamentos sujos
+df_limpo_total, log_etl = executar_pipeline_etl(df_bruto)
+
+# Bloco visual para demonstrar o funcionamento do ETL e o saneamento da base em tempo real
+with st.expander("🛠️ Auditoria de Qualidade de Dados (Pipeline ETL Ativo)", expanded=False):
+    e1, e2, e3, e4, e5 = st.columns(5)
+    e1.metric("Registros Extraídos (Bronze)", f"{log_etl['brutos']:,}")
+    e2.metric("Duplicados Removidos", f"{log_etl['duplicados']:,}")
+    e3.metric("Textos/Nulos Padronizados", f"{log_etl['textos_padronizados']:,}")
+    e4.metric("Números Inválidos Corrigidos", f"{log_etl['numeros_corrigidos']:,}")
+    e5.metric("Outliers Salariais Tratados", f"{log_etl['outliers_tratados']:,}")
+
+df_limpo_total['criado_em'] = pd.to_datetime(df_limpo_total['criado_em'])
+df_limpo_total['data_criacao'] = df_limpo_total['criado_em'].dt.date
+
+min_date = df_limpo_total['data_criacao'].min()
+max_date = df_limpo_total['data_criacao'].max()
+max_cdl = int(df_limpo_total['anos_cdl'].max())
+
+# Separo em listas os valores únicos já higienizados para alimentar as caixas de seleção
+estados_com_dados = df_limpo_total['estado'].unique().tolist()
+rotas_com_dados = sorted(df_limpo_total['rota'].unique().tolist())
+trailers_com_dados = sorted(df_limpo_total['trailer'].unique().tolist())
 
 # Cruzo os estados encontrados com o meu dicionário; se aparecer algum fora do padrão, jogo como 'Outro'
 df_regioes_temp = pd.DataFrame({'estado': estados_com_dados})
@@ -259,39 +347,25 @@ def renderizar_secao_ia(chave_aba, titulo_aba, resumo_dados, filtros_texto, dent
     else:
         _bloco_ia_fragment(chave_aba, titulo_aba, resumo_dados, filtros_texto)
 
-# Monto a query SQL de forma dinâmica; fiz assim para filtrar direto no banco e não trazer dados desnecessários
+# Aplico os filtros globais sobre a base já higienizada pelo pipeline de ETL (Camada Gold)
 if not estados_selecionados or not rotas_selecionadas or not trailers_selecionados:
     df_geral = pd.DataFrame()
 else:
-    query = "SELECT * FROM leads WHERE DATE(criado_em) BETWEEN %s AND %s"
-    params = [data_inicio_prev, data_fim]
-    
-    placeholders_est = ', '.join(['%s'] * len(estados_selecionados))
-    query += f" AND estado IN ({placeholders_est})"
-    params.extend(estados_selecionados)
-    
-    placeholders_rota = ', '.join(['%s'] * len(rotas_selecionadas))
-    query += f" AND rota IN ({placeholders_rota})"
-    params.extend(rotas_selecionadas)
-    
-    placeholders_trailer = ', '.join(['%s'] * len(trailers_selecionados))
-    query += f" AND trailer IN ({placeholders_trailer})"
-    params.extend(trailers_selecionados)
-    
-    query += " AND anos_cdl BETWEEN %s AND %s"
-    params.extend([faixa_cdl_selecionada[0], faixa_cdl_selecionada[1]])
-    
-    if filtro_qualificacao == "Apenas Qualificados":
-        query += " AND qualificou = 1"
-    elif filtro_qualificacao == "Apenas Desqualificados":
-        query += " AND qualificou = 0"
+    mask_global = (
+        (df_limpo_total['data_criacao'] >= data_inicio_prev) &
+        (df_limpo_total['data_criacao'] <= data_fim) &
+        (df_limpo_total['estado'].isin(estados_selecionados)) &
+        (df_limpo_total['rota'].isin(rotas_selecionadas)) &
+        (df_limpo_total['trailer'].isin(trailers_selecionados)) &
+        (df_limpo_total['anos_cdl'].between(faixa_cdl_selecionada[0], faixa_cdl_selecionada[1]))
+    )
 
-    try:
-        with engine.connect() as conexao:
-            df_geral = pd.read_sql(query, conexao, params=tuple(params))
-    except Exception as e:
-        st.error(f"Erro ao executar a consulta otimizada: {e}")
-        df_geral = pd.DataFrame()
+    if filtro_qualificacao == "Apenas Qualificados":
+        mask_global &= (df_limpo_total['qualificou'] == 1)
+    elif filtro_qualificacao == "Apenas Desqualificados":
+        mask_global &= (df_limpo_total['qualificou'] == 0)
+
+    df_geral = df_limpo_total[mask_global].copy()
 
 # Uso o cache de recursos por 5 minutos para não precisar retreinar os modelos a cada auto-refresh de 30 segundos
 @st.cache_resource(ttl=300)
@@ -400,7 +474,7 @@ def treinar_modelos_ml(df_treino):
 @st.fragment
 def renderizar_aba_ml(df_dados, filtros_texto):
     st.markdown("### 🤖 Laboratório Preditivo & Lead Scoring (Scikit-Learn)")
-    st.write("Modelos supervisionados treinados sobre o histórico da operação para prever a propensão de qualificação, expectativa salarial e tendência futura de aprovações.")
+    st.write("Modelos supervisionados treinados sobre o histórico higienizado da operação para prever a propensão de qualificação, expectativa salarial e tendência futura de aprovações.")
 
     # Garanto um volume mínimo de dados e pelo menos duas classes diferentes antes de rodar o treino
     if len(df_dados) < 50 or df_dados['qualificou'].nunique() < 2:
@@ -606,17 +680,6 @@ def renderizar_aba_ml(df_dados, filtros_texto):
     renderizar_secao_ia("ml", "Previsões & Machine Learning", resumo_ml, filtros_texto, dentro_de_fragment=True)
 
 if not df_geral.empty:
-    df_geral['criado_em'] = pd.to_datetime(df_geral['criado_em'])
-    df_geral['data_criacao'] = df_geral['criado_em'].dt.date
-    
-    # Caso a coluna de previsão de ganho não venha calculada do banco, aplico a regra de negócio aqui mesmo
-    if 'previsao_ganho' not in df_geral.columns or df_geral['previsao_ganho'].isnull().all():
-        def calc_previsao(row):
-            mult_trailer = 0.83 if row['trailer'] == "Dry Van" else (1.30 if row['trailer'] == "Flatbed" else 1.10)
-            mult_rota = 1.20 if row['rota'] == 'OTR' else (0.90 if row['rota'] == 'Regional' else 0.65)
-            return (row['milhas'] * mult_trailer * mult_rota) * (1 - (row['folgas'] * 0.05))
-        df_geral['previsao_ganho'] = df_geral.apply(calc_previsao, axis=1)
-
     # Faço esse corte em faixas de experiência para os gráficos de perfil não ficarem poluídos com dezenas de barras
     faixas_cdl = [-1, 5, 10, 15, 20, 25, 100]
     labels_cdl = ['0-5 anos', '6-10 anos', '11-15 anos', '16-20 anos', '21-25 anos', '26+ anos']
@@ -884,13 +947,26 @@ if not df_geral.empty:
                 st.plotly_chart(fig_exp, use_container_width=True)
                 
             with col_fin2:
-                df_regiao_exp = df_filtrado.groupby('regiao')['expectativa_ganho'].mean().reset_index().sort_values('expectativa_ganho', ascending=False)
+                df_regiao_exp = df_filtrado.groupby('regiao').agg(
+                    mediana_expectativa=('expectativa_ganho', 'median'),
+                    media_expectativa=('expectativa_ganho', 'mean')
+                ).reset_index().sort_values('mediana_expectativa', ascending=False)
+
                 fig_regiao_exp = px.bar(
-                    df_regiao_exp, x='regiao', y='expectativa_ganho',
-                    title="Média de Expectativa por Região",
-                    color='expectativa_ganho', color_continuous_scale='Viridis', labels=LABELS_DICT
+                    df_regiao_exp,
+                    x='regiao',
+                    y='mediana_expectativa',
+                    hover_data={'media_expectativa': ':,.2f'},
+                    title="Mediana de Expectativa por Região",
+                    color='mediana_expectativa',
+                    color_continuous_scale='Viridis',
+                    labels={
+                        **LABELS_DICT,
+                        'mediana_expectativa': 'Expectativa Mediana ($)',
+                        'media_expectativa': 'Média ($)'
+                    }
                 )
-                fig_regiao_exp.update_layout(xaxis_title="Região", yaxis_title="Expectativa Média ($)")
+                fig_regiao_exp.update_layout(xaxis_title="Região", yaxis_title="Expectativa Mediana ($)")
                 st.plotly_chart(fig_regiao_exp, use_container_width=True)
                 
             st.markdown("---")
@@ -932,14 +1008,19 @@ if not df_geral.empty:
                 st.plotly_chart(fig_exp_emp, use_container_width=True)
 
             df_filtrado['gap_temp'] = df_filtrado['expectativa_ganho'] - df_filtrado['previsao_ganho']
-            gap_qual = df_filtrado[df_filtrado['qualificou'] == 1]['gap_temp'].mean()
-            gap_reprov = df_filtrado[df_filtrado['qualificou'] == 0]['gap_temp'].mean()
-            txt_reg_exp = "; ".join([f"{r['regiao']}: ${r['expectativa_ganho']:,.2f}" for _, r in df_regiao_exp.iterrows()])
+            gap_qual = df_filtrado[df_filtrado['qualificou'] == 1]['gap_temp'].median()
+            gap_reprov = df_filtrado[df_filtrado['qualificou'] == 0]['gap_temp'].median()
+            txt_reg_exp = "; ".join([
+                f"{r['regiao']}: mediana ${r['mediana_expectativa']:,.2f} (média ${r['media_expectativa']:,.2f})"
+                for _, r in df_regiao_exp.iterrows()
+            ])
 
             resumo_fin = (
-                f"- Expectativa Média Geral: ${df_filtrado['expectativa_ganho'].mean():,.2f} vs. Previsão Média do Sistema: ${df_filtrado['previsao_ganho'].mean():,.2f}\n"
-                f"- Gap Financeiro Médio (Expectativa - Previsão): Qualificados = ${gap_qual:+,.2f} | Reprovados = ${gap_reprov:+,.2f}\n"
-                f"- Expectativa Salarial Média por Região: {txt_reg_exp}"
+                f"- Expectativa Mediana Geral: ${df_filtrado['expectativa_ganho'].median():,.2f} "
+                f"(Média: ${df_filtrado['expectativa_ganho'].mean():,.2f}) vs. "
+                f"Previsão Mediana do Sistema: ${df_filtrado['previsao_ganho'].median():,.2f}\n"
+                f"- Gap Financeiro Mediano (Expectativa - Previsão): Qualificados = ${gap_qual:+,.2f} | Reprovados = ${gap_reprov:+,.2f}\n"
+                f"- Expectativa Salarial por Região: {txt_reg_exp}"
             )
             renderizar_secao_ia("fin", "Gap Financeiro", resumo_fin, filtros_ativos_txt)
 
