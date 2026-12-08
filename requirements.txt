@@ -1,4 +1,3 @@
-# requirements.txt
 streamlit
 pandas
 numpy
@@ -7,3 +6,4 @@ psycopg[binary]
 streamlit-autorefresh
 plotly
 scikit-learn
+google-genai

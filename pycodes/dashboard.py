@@ -6,6 +6,7 @@ from streamlit_autorefresh import st_autorefresh
 import plotly.express as px
 import plotly.graph_objects as go
 import datetime
+from google import genai
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.compose import ColumnTransformer
@@ -22,8 +23,13 @@ st.set_page_config(page_title="Dashboard - Leasing", page_icon="📊", layout="w
 
 st.title("📊 Painel de Inteligência Comercial (Live)")
 
-# Pego a string de conexão nos secrets, garanto o prefixo postgresql:// e abro a ponte exigindo SSL
-STRING_CONEXAO = st.secrets["DB_URI"].replace("postgres://", "postgresql://", 1)
+# Pego a string de conexão nos secrets, garanto o prefixo do psycopg e abro a ponte exigindo SSL
+STRING_CONEXAO = st.secrets["DB_URI"]
+if STRING_CONEXAO.startswith("postgres://"):
+    STRING_CONEXAO = STRING_CONEXAO.replace("postgres://", "postgresql+psycopg://", 1)
+elif STRING_CONEXAO.startswith("postgresql://"):
+    STRING_CONEXAO = STRING_CONEXAO.replace("postgresql://", "postgresql+psycopg://", 1)
+
 engine = create_engine(STRING_CONEXAO, connect_args={"sslmode": "require"})
 
 # Fiz essa consulta inicial bem leve só para descobrir as datas limites e preencher os filtros sem pesar
@@ -151,6 +157,108 @@ filtro_qualificacao = st.sidebar.radio("Status de Qualificação", ["Todos", "Ap
 st.sidebar.markdown("---")
 st.sidebar.button("🔄 Resetar Filtros", use_container_width=True, on_click=reset_filtros)
 
+# Monto um resumo textual dos filtros atuais para a IA saber exatamente qual recorte o usuário está analisando
+def obter_resumo_filtros():
+    txt_regioes = ", ".join(regioes_selecionadas) if len(regioes_selecionadas) < len(regioes_unicas) else "Todas as regiões"
+    if len(estados_selecionados) == len(estados_com_dados):
+        txt_estados = "Todos os estados"
+    elif len(estados_selecionados) <= 10:
+        txt_estados = ", ".join(estados_selecionados)
+    else:
+        txt_estados = f"{len(estados_selecionados)} estados selecionados"
+
+    txt_rotas = ", ".join(rotas_selecionadas) if len(rotas_selecionadas) < len(rotas_com_dados) else "Todas as rotas"
+    txt_trailers = ", ".join(trailers_selecionados) if len(trailers_selecionados) < len(trailers_com_dados) else "Todos os equipamentos"
+
+    return (
+        f"- Período: {data_inicio.strftime('%d/%m/%Y')} até {data_fim.strftime('%d/%m/%Y')} ({dias_selecionados} dias)\n"
+        f"- Regiões: {txt_regioes} | Estados: {txt_estados}\n"
+        f"- Rotas: {txt_rotas} | Equipamentos: {txt_trailers}\n"
+        f"- Experiência CDL: {faixa_cdl_selecionada[0]} a {faixa_cdl_selecionada[1]} anos\n"
+        f"- Filtro de Qualificação: {filtro_qualificacao}"
+    )
+
+# Aqui eu monto o prompt especializado da aba e chamo a API do Gemini para gerar a leitura comercial
+def gerar_insight_gemini(titulo_aba, resumo_dados, filtros_texto):
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key:
+        raise ValueError("Chave GEMINI_API_KEY não encontrada nos Secrets do Streamlit.")
+
+    client = genai.Client(api_key=api_key)
+    prompt = f"""
+Você é um Especialista Sênior em Inteligência Comercial e Recrutamento de Motoristas para Programas de Leasing (B2B e B2C nos EUA).
+Analise os dados filtrados da aba "{titulo_aba}" deste painel comercial e entregue uma visão estratégica, direta e acionável para o time comercial e de qualificação.
+
+CONTEXTO DOS FILTROS ATIVOS NO PAINEL:
+{filtros_texto}
+
+DADOS E MÉTRICAS CONSOLIDADAS DESTA ABA:
+{resumo_dados}
+
+Estruture sua resposta exatamente nestes 3 blocos curtos e objetivos (use bullet points citando os números reais do contexto):
+1. **Diagnóstico dos Dados:** O que os números atuais evidenciam de mais importante (gargalos, anomalias, concentração ou variações de conversão).
+2. **Visão Comercial & Oportunidades:** Onde estão os perfis de motoristas mais promissores, com maior propensão de qualificação ou melhor alinhamento financeiro neste recorte.
+3. **Plano de Ação Recomendado:** 3 ações práticas e imediatas para a operação comercial (ajuste de abordagem, quebra de objeções, priorização geográfica/equipamento ou alinhamento de expectativas).
+
+Regras obrigatórias:
+- Baseie-se exclusivamente nos números e filtros fornecidos acima.
+- Não utilize termos como "outbound" ou "cold calling"; utilize vocabulário de qualificação de leads, parceria de leasing, conversão de funil e gestão de CRM.
+- Seja direto, sem introduções genéricas, em português do Brasil.
+"""
+    resposta = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt
+    )
+    return resposta.text
+
+# Renderizo o espaço reservado da IA no final de cada aba, guardando a resposta na sessão para sobreviver ao auto-refresh
+def _desenhar_bloco_ia(chave_aba, titulo_aba, resumo_dados, filtros_texto):
+    st.markdown("---")
+    with st.container(border=True):
+        col_titulo, col_botao = st.columns([3, 1])
+        with col_titulo:
+            st.markdown(f"#### 🧠 Consultor IA — Insights & Visão Comercial ({titulo_aba})")
+            st.caption("Análise sob demanda gerada a partir dos indicadores e filtros ativos nesta aba.")
+        with col_botao:
+            st.write("")
+            solicitar = st.button(
+                "✨ Solicitar Insight e Visão Comercial",
+                key=f"btn_ia_{chave_aba}",
+                type="primary",
+                use_container_width=True
+            )
+
+        chave_texto = f"ia_resposta_{chave_aba}"
+        chave_assinatura = f"ia_assinatura_{chave_aba}"
+        assinatura_atual = f"{filtros_texto}|{resumo_dados}"
+
+        if solicitar:
+            with st.spinner("Analisando os dados filtrados e preparando recomendações comerciais..."):
+                try:
+                    resultado_ia = gerar_insight_gemini(titulo_aba, resumo_dados, filtros_texto)
+                    st.session_state[chave_texto] = resultado_ia
+                    st.session_state[chave_assinatura] = assinatura_atual
+                except Exception as e:
+                    st.error(f"Não foi possível gerar o insight agora: {e}")
+
+        if chave_texto in st.session_state:
+            if st.session_state.get(chave_assinatura) != assinatura_atual:
+                st.info("🔄 Os dados ou filtros desta aba mudaram desde a última análise. Clique no botão acima para atualizar o insight.")
+            st.markdown(st.session_state[chave_texto])
+        else:
+            st.markdown("*Espaço reservado para diagnóstico comercial. Ajuste os filtros desejados e clique em **Solicitar Insight e Visão Comercial**.*")
+
+@st.fragment
+def _bloco_ia_fragment(chave_aba, titulo_aba, resumo_dados, filtros_texto):
+    _desenhar_bloco_ia(chave_aba, titulo_aba, resumo_dados, filtros_texto)
+
+# Fiz esse controle pois o Streamlit não permite um fragment dentro de outro (como acontece na aba de ML)
+def renderizar_secao_ia(chave_aba, titulo_aba, resumo_dados, filtros_texto, dentro_de_fragment=False):
+    if dentro_de_fragment:
+        _desenhar_bloco_ia(chave_aba, titulo_aba, resumo_dados, filtros_texto)
+    else:
+        _bloco_ia_fragment(chave_aba, titulo_aba, resumo_dados, filtros_texto)
+
 # Monto a query SQL de forma dinâmica; fiz assim para filtrar direto no banco e não trazer dados desnecessários
 if not estados_selecionados or not rotas_selecionadas or not trailers_selecionados:
     df_geral = pd.DataFrame()
@@ -218,7 +326,7 @@ def treinar_modelos_ml(df_treino):
         ]
     )
 
-    # Optei pelo class_weight='balanced' aqui pois temos bem menos aprovados que reprovados, e sem isso o modelo ignorava os leads bons
+    # Uso class_weight='balanced' para compensar a diferença entre aprovados e reprovados
     pipeline_clf = Pipeline(steps=[
         ('preprocessor', preprocessor_clf),
         ('classifier', RandomForestClassifier(
@@ -233,9 +341,9 @@ def treinar_modelos_ml(df_treino):
 
     pipeline_clf.fit(X_train_c, y_train_c)
 
-    # Baixei a régua de corte para 40% (0.40) para aumentar o Recall e não deixar oportunidades reais escaparem
+    # Ajustei o corte para 0.55 para manter um bom equilíbrio entre Precisão e Recall
     probs_c = pipeline_clf.predict_proba(X_test_c)[:, 1]
-    y_pred_c = (probs_c >= 0.40).astype(int)
+    y_pred_c = (probs_c >= 0.55).astype(int)
 
     metricas_clf = {
         'acuracia': accuracy_score(y_test_c, y_pred_c) * 100,
@@ -249,7 +357,7 @@ def treinar_modelos_ml(df_treino):
     importancias = pipeline_clf.named_steps['classifier'].feature_importances_
     df_imp = pd.DataFrame({'Feature': todas_features, 'Importância': importancias}).sort_values(by='Importância', ascending=False).head(10)
 
-    # Para prever a expectativa salarial, troquei o estado pela região para evitar ruído e usei loss='huber' para o R² não sofrer tanto com valores extremos
+    # Para prever a expectativa salarial, troquei o estado pela região para evitar ruído e usei loss='huber' contra valores extremos
     features_num_reg = ['anos_cdl', 'folgas', 'milhas', 'milhas_dia_ativo', 'previsao_ganho', 'empregado']
     X_reg = df_clean[features_cat + features_num_reg]
     y_reg = df_clean['expectativa_ganho']
@@ -290,7 +398,7 @@ def treinar_modelos_ml(df_treino):
 
 # Isolei essa aba com @st.fragment para que mexer nos controles do simulador não recarregue o painel inteiro
 @st.fragment
-def renderizar_aba_ml(df_dados):
+def renderizar_aba_ml(df_dados, filtros_texto):
     st.markdown("### 🤖 Laboratório Preditivo & Lead Scoring (Scikit-Learn)")
     st.write("Modelos supervisionados treinados sobre o histórico da operação para prever a propensão de qualificação, expectativa salarial e tendência futura de aprovações.")
 
@@ -379,9 +487,9 @@ def renderizar_aba_ml(df_dados):
 
     with res1:
         st.markdown("##### Score de Qualificação (Random Forest)")
-        if prob_qualificacao >= 65:
+        if prob_qualificacao >= 70:
             st.success(f"🔥 **Alta Propensão de Fechamento:** {prob_qualificacao:.1f}%")
-        elif prob_qualificacao >= 40:
+        elif prob_qualificacao >= 55:
             st.warning(f"⚠️ **Qualificado (Propensão Moderada - Atenção às Objeções):** {prob_qualificacao:.1f}%")
         else:
             st.error(f"❄️ **Baixa Propensão de Qualificação:** {prob_qualificacao:.1f}%")
@@ -407,6 +515,8 @@ def renderizar_aba_ml(df_dados):
     df_mensal['mes_ano'] = df_mensal['criado_em'].dt.to_period('M')
     df_serie = df_mensal.groupby('mes_ano')['qualificou'].sum().reset_index()
     df_serie = df_serie.sort_values('mes_ano').reset_index(drop=True)
+
+    resumo_tendencia = "Histórico mensal insuficiente para regressão linear (menos de 2 meses)."
 
     # Com pelo menos dois meses de histórico, ajusto a reta de tendência e projeto os próximos meses
     if len(df_serie) >= 2:
@@ -460,6 +570,7 @@ def renderizar_aba_ml(df_dados):
 
         taxa_crescimento_mensal = lr_model.coef_[0]
         r2_lin = r2_score(y_lin, df_serie['tendencia_historica'])
+        resumo_tendencia = f"Inclinação mensal: {taxa_crescimento_mensal:+.1f} leads qualificados/mês (R² = {r2_lin:.2f}); projeção para {meses_futuros} meses: {[round(float(v), 1) for v in previsoes_futuras]}."
 
         fig_lr.update_layout(
             title=f"Tendência e Previsão de Qualificações Mensais (Inclinação: {taxa_crescimento_mensal:+.1f} leads/mês | R²: {r2_lin:.2f})",
@@ -484,12 +595,22 @@ def renderizar_aba_ml(df_dados):
     fig_imp.update_layout(xaxis_title="Peso Relativo (Gini Importance)", yaxis_title="Variável")
     st.plotly_chart(fig_imp, use_container_width=True)
 
+    # Consolido as métricas dos modelos e a tendência para alimentar a seção de IA da aba de ML
+    top5_features = ", ".join([f"{row['Feature']} ({row['Importância']*100:.1f}%)" for _, row in df_imp.head(5).iterrows()])
+    resumo_ml = (
+        f"- Classificador Random Forest: Acurácia {metricas_clf['acuracia']:.1f}%, Precisão {metricas_clf['precisao']:.1f}%, Recall {metricas_clf['recall']:.1f}%\n"
+        f"- Regressor Gradient Boosting (Expectativa Salarial): R² = {metricas_reg['r2']:.2f}, MAE = ${metricas_reg['mae']:,.2f}\n"
+        f"- Top 5 variáveis mais decisivas na aprovação: {top5_features}\n"
+        f"- Tendência Linear: {resumo_tendencia}"
+    )
+    renderizar_secao_ia("ml", "Previsões & Machine Learning", resumo_ml, filtros_texto, dentro_de_fragment=True)
+
 if not df_geral.empty:
     df_geral['criado_em'] = pd.to_datetime(df_geral['criado_em'])
     df_geral['data_criacao'] = df_geral['criado_em'].dt.date
     
     # Caso a coluna de previsão de ganho não venha calculada do banco, aplico a regra de negócio aqui mesmo
-    if 'previsao_ganho' not in df_geral.columns:
+    if 'previsao_ganho' not in df_geral.columns or df_geral['previsao_ganho'].isnull().all():
         def calc_previsao(row):
             mult_trailer = 0.83 if row['trailer'] == "Dry Van" else (1.30 if row['trailer'] == "Flatbed" else 1.10)
             mult_rota = 1.20 if row['rota'] == 'OTR' else (0.90 if row['rota'] == 'Regional' else 0.65)
@@ -505,12 +626,14 @@ if not df_geral.empty:
     df_geral['regiao'] = df_geral['estado'].map(MAPEAMENTO_REGIOES).fillna('Outro')
 
     # Faço o corte temporal entre o período atual e o anterior para alimentar os indicadores de variação
-    df_prev = df_geral[(df_geral['data_criacao'] >= data_inicio_prev) & (df_geral['data_criacao'] < data_inicio)]
-    df_filtrado = df_geral[(df_geral['data_criacao'] >= data_inicio) & (df_geral['data_criacao'] <= data_fim)]
+    df_prev = df_geral[(df_geral['data_criacao'] >= data_inicio_prev) & (df_geral['data_criacao'] < data_inicio)].copy()
+    df_filtrado = df_geral[(df_geral['data_criacao'] >= data_inicio) & (df_geral['data_criacao'] <= data_fim)].copy()
 
     if df_filtrado.empty:
         st.warning("Nenhum dado corresponde aos filtros no período atual selecionado.")
     else:
+        filtros_ativos_txt = obter_resumo_filtros()
+
         # Estruturo as 6 abas principais para dividir a análise entre visão executiva, geografia, perfil, finanças, operação e ML
         tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
             "Visão Executiva", 
@@ -526,6 +649,7 @@ if not df_geral.empty:
             leads_qualificados = len(df_filtrado[df_filtrado['qualificou'] == 1])
             taxa_qualificacao = (leads_qualificados / total_leads) * 100 if total_leads > 0 else 0
             media_expectativa = df_filtrado['expectativa_ganho'].mean()
+            media_previsao = df_filtrado['previsao_ganho'].mean()
 
             total_leads_prev = len(df_prev)
             leads_qual_prev = len(df_prev[df_prev['qualificou'] == 1])
@@ -581,6 +705,15 @@ if not df_geral.empty:
             })
             st.dataframe(df_tabela, use_container_width=True)
 
+            resumo_exec = (
+                f"- Total de Leads no período: {total_leads} (variação de {delta_total:+d} vs. período anterior)\n"
+                f"- Leads Qualificados: {leads_qualificados} (variação de {delta_qual:+d} vs. período anterior)\n"
+                f"- Taxa de Qualificação: {taxa_qualificacao:.1f}% (variação de {delta_taxa:+.1f} p.p.)\n"
+                f"- Funil: {total_leads} captados -> {perfil_valido} com CDL válida (1-30 anos) -> {leads_qualificados} qualificados\n"
+                f"- Expectativa Média: ${media_expectativa:,.2f} (variação de ${delta_exp:+,.2f}) vs. Previsão Média do Sistema: ${media_previsao:,.2f}"
+            )
+            renderizar_secao_ia("exec", "Visão Executiva", resumo_exec, filtros_ativos_txt)
+
         with tab2:
             col_geo1, col_geo2 = st.columns([6, 4])
             
@@ -633,6 +766,19 @@ if not df_geral.empty:
                 )
                 fig_treemap.update_layout(margin=dict(l=0, r=0, t=40, b=0))
                 st.plotly_chart(fig_treemap, use_container_width=True)
+
+            df_reg_stats = df_filtrado.groupby('regiao').agg(total=('qualificou', 'count'), qual=('qualificou', 'sum')).reset_index()
+            df_reg_stats['taxa'] = (df_reg_stats['qual'] / df_reg_stats['total']) * 100
+            linhas_reg = [f"{r['regiao']}: {r['total']} leads ({r['taxa']:.1f}% qualificados)" for _, r in df_reg_stats.sort_values('taxa', ascending=False).iterrows()]
+            top_estados = df_mapa.sort_values(by=['taxa_qual', 'total'], ascending=[False, False]).head(5)
+            linhas_est = [f"{r['estado']}: {r['taxa_qual']:.1f}% ({int(r['qualificados'])}/{int(r['total'])})" for _, r in top_estados.iterrows()]
+
+            resumo_geo = (
+                f"- Desempenho por Região: {'; '.join(linhas_reg)}\n"
+                f"- Top 5 Estados por Taxa de Qualificação: {'; '.join(linhas_est)}\n"
+                f"- Rota predominante geral neste recorte: {df_filtrado['rota'].value_counts().idxmax()} ({df_filtrado['rota'].value_counts().max()} leads)"
+            )
+            renderizar_secao_ia("geo", "Inteligência Geográfica", resumo_geo, filtros_ativos_txt)
 
         with tab3:
             col_icp1, col_icp2 = st.columns(2)
@@ -711,6 +857,20 @@ if not df_geral.empty:
                 fig_qual_emp.update_layout(xaxis_title="Situação Atual", yaxis_title="Volume de Leads")
                 st.plotly_chart(fig_qual_emp, use_container_width=True)
 
+            stats_trailer = df_filtrado.groupby('trailer')['qualificou'].agg(['count', 'mean']).reset_index()
+            txt_trailer = "; ".join([f"{r['trailer']}: {int(r['count'])} leads ({r['mean']*100:.1f}% aprovados)" for _, r in stats_trailer.iterrows()])
+            stats_emp = df_filtrado.groupby('status_emprego')['qualificou'].agg(['count', 'mean']).reset_index()
+            txt_emp = "; ".join([f"{r['status_emprego']}: {int(r['count'])} leads ({r['mean']*100:.1f}% aprovados)" for _, r in stats_emp.iterrows()])
+            stats_dor = df_filtrado.groupby('dor_cliente')['qualificou'].agg(['count', 'mean']).sort_values('count', ascending=False).reset_index()
+            txt_dor = "; ".join([f"{r['dor_cliente']}: {int(r['count'])} leads ({r['mean']*100:.1f}% aprovados)" for _, r in stats_dor.iterrows()])
+
+            resumo_icp = (
+                f"- Qualificação por Equipamento: {txt_trailer}\n"
+                f"- Qualificação por Situação Atual: {txt_emp}\n"
+                f"- Principais Dores/Motivações e Conversão: {txt_dor}"
+            )
+            renderizar_secao_ia("icp", "Raio-X do ICP", resumo_icp, filtros_ativos_txt)
+
         with tab4:
             col_fin1, col_fin2 = st.columns(2)
             
@@ -771,6 +931,18 @@ if not df_geral.empty:
                 fig_exp_emp.update_layout(showlegend=False, xaxis_title="Situação Atual", yaxis_title="Expectativa ($)")
                 st.plotly_chart(fig_exp_emp, use_container_width=True)
 
+            df_filtrado['gap_temp'] = df_filtrado['expectativa_ganho'] - df_filtrado['previsao_ganho']
+            gap_qual = df_filtrado[df_filtrado['qualificou'] == 1]['gap_temp'].mean()
+            gap_reprov = df_filtrado[df_filtrado['qualificou'] == 0]['gap_temp'].mean()
+            txt_reg_exp = "; ".join([f"{r['regiao']}: ${r['expectativa_ganho']:,.2f}" for _, r in df_regiao_exp.iterrows()])
+
+            resumo_fin = (
+                f"- Expectativa Média Geral: ${df_filtrado['expectativa_ganho'].mean():,.2f} vs. Previsão Média do Sistema: ${df_filtrado['previsao_ganho'].mean():,.2f}\n"
+                f"- Gap Financeiro Médio (Expectativa - Previsão): Qualificados = ${gap_qual:+,.2f} | Reprovados = ${gap_reprov:+,.2f}\n"
+                f"- Expectativa Salarial Média por Região: {txt_reg_exp}"
+            )
+            renderizar_secao_ia("fin", "Gap Financeiro", resumo_fin, filtros_ativos_txt)
+
         with tab5:
             col_op1, col_op2 = st.columns(2)
             
@@ -789,7 +961,7 @@ if not df_geral.empty:
                 st.plotly_chart(fig_esforco, use_container_width=True)
                 
             with col_op2:
-                df_filtrado['rpm'] = df_filtrado['previsao_ganho'] / df_filtrado['milhas']
+                df_filtrado['rpm'] = df_filtrado['previsao_ganho'] / df_filtrado['milhas'].clip(lower=1)
                 fig_rpm = px.box(
                     df_filtrado, x='trailer', y='rpm', color='trailer',
                     title="Eficiência Financeira: Rate Per Mile (RPM) por Equipamento", labels=LABELS_DICT
@@ -825,8 +997,19 @@ if not df_geral.empty:
                 fig_folgas_rota.update_layout(showlegend=False, xaxis_title="Rota", yaxis_title="Dias de Folga (Mês)")
                 st.plotly_chart(fig_folgas_rota, use_container_width=True)
 
+            stats_rpm = df_filtrado.groupby('trailer')['rpm'].mean().reset_index()
+            txt_rpm = "; ".join([f"{r['trailer']}: ${r['rpm']:.2f}/mi" for _, r in stats_rpm.iterrows()])
+            stats_rota_op = df_filtrado.groupby('rota').agg(milhas=('milhas', 'mean'), folgas=('folgas', 'mean'), ganho=('previsao_ganho', 'mean')).reset_index()
+            txt_rota_op = "; ".join([f"{r['rota']}: {r['milhas']:.0f} mi/sem, {r['folgas']:.1f} folgas/mês, ganho previsto ${r['ganho']:,.2f}" for _, r in stats_rota_op.iterrows()])
+
+            resumo_op = (
+                f"- Rate Per Mile (RPM) Médio por Equipamento: {txt_rpm}\n"
+                f"- Operação Média por Rota: {txt_rota_op}"
+            )
+            renderizar_secao_ia("op", "Desempenho Operacional", resumo_op, filtros_ativos_txt)
+
         # Passo df_geral inteiro para os modelos treinarem com toda a janela filtrada (incluindo o período comparativo)
         with tab6:
-            renderizar_aba_ml(df_geral)
+            renderizar_aba_ml(df_geral, filtros_ativos_txt)
 else:
     st.warning("Nenhum dado encontrado na base de dados para construir o painel.")
