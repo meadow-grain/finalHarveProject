@@ -3,7 +3,7 @@ streamlit
 pandas
 numpy
 sqlalchemy
-psycopg2-binary
+psycopg[binary]
 streamlit-autorefresh
 plotly
 scikit-learn
