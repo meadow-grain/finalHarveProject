@@ -1,7 +1,9 @@
+# requirements.txt
 streamlit
 pandas
+numpy
 sqlalchemy
-pymysql
+psycopg2-binary
 streamlit-autorefresh
 plotly
 scikit-learn

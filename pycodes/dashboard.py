@@ -22,9 +22,9 @@ st.set_page_config(page_title="Dashboard - Leasing", page_icon="📊", layout="w
 
 st.title("📊 Painel de Inteligência Comercial (Live)")
 
-# Pego a string de conexão nos secrets e abro a ponte com o banco exigindo SSL por segurança
-STRING_CONEXAO = st.secrets["DB_URI"]
-engine = create_engine(STRING_CONEXAO, connect_args={"ssl": {"ssl_mode": "REQUIRED"}})
+# Pego a string de conexão nos secrets, garanto o prefixo postgresql:// e abro a ponte exigindo SSL
+STRING_CONEXAO = st.secrets["DB_URI"].replace("postgres://", "postgresql://", 1)
+engine = create_engine(STRING_CONEXAO, connect_args={"sslmode": "require"})
 
 # Fiz essa consulta inicial bem leve só para descobrir as datas limites e preencher os filtros sem pesar
 try:
