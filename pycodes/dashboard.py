@@ -21,7 +21,7 @@ st_autorefresh(interval=30000, limit=None, key="atualizacao_leads")
 # Defini o título da aba e deixei o layout em modo wide para aproveitar melhor o espaço da tela
 st.set_page_config(page_title="Dashboard - Leasing", page_icon="📊", layout="wide")
 
-st.title("📊 Painel de Inteligência Comercial (Live)")
+st.title("Painel de Inteligência Comercial (Live)")
 
 # Pego a string de conexão nos secrets, garanto o prefixo do psycopg e abro a ponte exigindo SSL
 STRING_CONEXAO = st.secrets["DB_URI"]
@@ -206,7 +206,7 @@ def atualiza_estados_por_regiao():
     st.session_state.filtro_estado = estados_correspondentes
 
 # Aqui eu monto toda a barra lateral onde ficam os controles interativos do dashboard
-st.sidebar.header("🎛️ Filtros Globais")
+st.sidebar.header("Filtros Globais")
 
 datas_selecionadas = st.sidebar.date_input("Período de Captação", [min_date, max_date], min_value=min_date, max_value=max_date, format="DD/MM/YYYY", key="filtro_data")
 
@@ -473,7 +473,7 @@ def treinar_modelos_ml(df_treino):
 # Isolei essa aba com @st.fragment para que mexer nos controles do simulador não recarregue o painel inteiro
 @st.fragment
 def renderizar_aba_ml(df_dados, filtros_texto):
-    st.markdown("### 🤖 Laboratório Preditivo & Lead Scoring (Scikit-Learn)")
+    st.markdown("### Laboratório Preditivo & Lead Scoring (Scikit-Learn)")
     st.write("Modelos supervisionados treinados sobre o histórico higienizado da operação para prever a propensão de qualificação, expectativa salarial e tendência futura de aprovações.")
 
     # Garanto um volume mínimo de dados e pelo menos duas classes diferentes antes de rodar o treino
@@ -485,7 +485,7 @@ def renderizar_aba_ml(df_dados, filtros_texto):
         clf_model, metricas_clf, df_imp, reg_model, metricas_reg = treinar_modelos_ml(df_dados)
 
     # Exibo as principais métricas de validação logo no topo para dar transparência sobre a assertividade dos modelos
-    st.markdown("#### 📊 Performance dos Modelos (Validação 80/20)")
+    st.markdown("#### Performance dos Modelos (Validação 80/20)")
     m1, m2, m3, m4, m5 = st.columns(5)
     with m1:
         st.metric("Acurácia (Random Forest)", f"{metricas_clf['acuracia']:.1f}%")
@@ -499,7 +499,7 @@ def renderizar_aba_ml(df_dados, filtros_texto):
         st.metric("Erro Médio Absoluto (MAE)", f"${metricas_reg['mae']:,.2f}")
 
     st.markdown("---")
-    st.markdown("#### 🎯 Simulador de Pré-Qualificação de Lead")
+    st.markdown("#### Simulador de Pré-Qualificação de Lead")
 
     # Aqui eu monto o simulador interativo para testar perfis de motoristas em tempo real
     col_in1, col_in2, col_in3 = st.columns(3)
@@ -571,7 +571,7 @@ def renderizar_aba_ml(df_dados, filtros_texto):
 
     with res2:
         st.markdown("##### Benchmark Salarial do Perfil (Gradient Boosting)")
-        st.info(f"💰 **Expectativa Típica para este Perfil:** ${expectativa_estimada:,.2f}")
+        st.info(f"**Expectativa Típica para este Perfil:** ${expectativa_estimada:,.2f}")
         if diferenca_exp > 200:
             st.caption(f"O motorista está pedindo **${diferenca_exp:,.2f} acima** da média histórica de perfis semelhantes.")
         elif diferenca_exp < -200:
@@ -580,7 +580,7 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             st.caption("A expectativa do motorista está alinhada com o padrão de mercado para este perfil.")
 
     st.markdown("---")
-    st.markdown("#### 📈 Projeção de Leads Qualificados (Regressão Linear)")
+    st.markdown("#### Projeção de Leads Qualificados (Regressão Linear)")
     
     meses_futuros = st.slider("Horizonte de Projeção (Meses Futuros)", min_value=2, max_value=12, value=4)
     
@@ -699,12 +699,12 @@ if not df_geral.empty:
 
         # Estruturo as 6 abas principais para dividir a análise entre visão executiva, geografia, perfil, finanças, operação e ML
         tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-            "Visão Executiva", 
-            "Inteligência Geográfica", 
-            "Raio-X do ICP", 
-            "Gap Financeiro", 
-            "Desempenho Operacional",
-            "🤖 Previsões (ML)"
+            "👁 Visão Executiva", 
+            "🌏︎ Inteligência Geográfica", 
+            "𖦏 Raio-X do ICP", 
+            "$ Gap Financeiro", 
+            "↗ Desempenho Operacional",
+            "𖣂 Previsões (ML)"
         ])
         
         with tab1:
