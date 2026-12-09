@@ -957,7 +957,7 @@ if not df_geral.empty:
                     x='regiao',
                     y='mediana_expectativa',
                     hover_data={'media_expectativa': ':,.2f'},
-                    title="Mediana de Expectativa por Região",
+                    title="Mediana e Média de Expectativa por Região",
                     color='mediana_expectativa',
                     color_continuous_scale='Viridis',
                     labels={
