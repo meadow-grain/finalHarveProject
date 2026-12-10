@@ -11,8 +11,9 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
-from sklearn.ensemble import RandomForestClassifier, GradientBoostingRegressor
+from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
 from sklearn.linear_model import LinearRegression
+from sklearn.utils.class_weight import compute_sample_weight
 from sklearn.metrics import accuracy_score, precision_score, recall_score, r2_score, mean_absolute_error
 
 # Aqui eu configuro o painel para se atualizar sozinho a cada 30 segundos, mantendo os dados sempre vivos
@@ -367,17 +368,64 @@ else:
 
     df_geral = df_limpo_total[mask_global].copy()
 
+# Centralizo a engenharia de atributos para manter 100% de consistência entre o treino e o simulador
+def preparar_features_ml(df_base, incluir_expectativa=True):
+    df_feat = df_base.copy()
+    df_feat['cdl_elegivel'] = ((df_feat['anos_cdl'] >= 1) & (df_feat['anos_cdl'] <= 30)).astype(int)
+    df_feat['milhas_dia_ativo'] = df_feat['milhas'] / (30 - df_feat['folgas']).clip(lower=1)
+    df_feat['rpm_previsto'] = df_feat['previsao_ganho'] / df_feat['milhas'].clip(lower=1)
+    df_feat['rota_trailer'] = df_feat['rota'].astype(str) + "_" + df_feat['trailer'].astype(str)
+
+    if incluir_expectativa and 'expectativa_ganho' in df_feat.columns:
+        df_feat['gap_financeiro'] = df_feat['expectativa_ganho'] - df_feat['previsao_ganho']
+        df_feat['razao_exp_prev'] = df_feat['expectativa_ganho'] / df_feat['previsao_ganho'].clip(lower=1)
+        df_feat['rpm_esperado'] = df_feat['expectativa_ganho'] / df_feat['milhas'].clip(lower=1)
+
+    return df_feat
+
+# Traduz os nomes técnicos das variáveis do modelo para linguagem executiva nos gráficos
+def traduzir_fator_decisao(nome_tecnico):
+    mapa_direto = {
+        'gap_financeiro': 'Gap Financeiro (Expectativa vs. Previsão)',
+        'razao_exp_prev': 'Proporção Expectativa / Ganho Previsto (%)',
+        'expectativa_ganho': 'Expectativa Salarial do Motorista ($)',
+        'previsao_ganho': 'Ganho Previsto na Rota ($)',
+        'rpm_previsto': 'Rate Per Mile Previsto ($/mi)',
+        'rpm_esperado': 'Rate Per Mile Esperado ($/mi)',
+        'anos_cdl': 'Experiência CDL (Anos)',
+        'cdl_elegivel': 'Elegibilidade CDL (1 a 30 Anos)',
+        'milhas': 'Volume de Milhas Semanais',
+        'milhas_dia_ativo': 'Ritmo Diário de Milhas (Dias Ativos)',
+        'folgas': 'Dias de Folga Solicitados',
+        'empregado': 'Situação Atual (Empregado/Desempregado)'
+    }
+    if nome_tecnico in mapa_direto:
+        return mapa_direto[nome_tecnico]
+    if nome_tecnico.startswith('regiao_'):
+        return f"Região: {nome_tecnico.replace('regiao_', '')}"
+    if nome_tecnico.startswith('estado_'):
+        return f"Estado: {nome_tecnico.replace('estado_', '')}"
+    if nome_tecnico.startswith('trailer_'):
+        return f"Equipamento: {nome_tecnico.replace('trailer_', '')}"
+    if nome_tecnico.startswith('rota_trailer_'):
+        return f"Rota + Equipamento: {nome_tecnico.replace('rota_trailer_', '').replace('_', ' + ')}"
+    if nome_tecnico.startswith('rota_'):
+        return f"Rota: {nome_tecnico.replace('rota_', '')}"
+    if nome_tecnico.startswith('dor_cliente_'):
+        return f"Motivação: {nome_tecnico.replace('dor_cliente_', '')}"
+    return nome_tecnico
+
 # Uso o cache de recursos por 5 minutos para não precisar retreinar os modelos a cada auto-refresh de 30 segundos
 @st.cache_resource(ttl=300)
 def treinar_modelos_ml(df_treino):
-    df_clean = df_treino.copy()
+    df_clean = preparar_features_ml(df_treino, incluir_expectativa=True)
 
-    # Aqui eu crio variáveis derivadas (gap financeiro e ritmo diário de milhas) porque as árvores aprendem muito melhor com essas relações prontas
-    df_clean['gap_financeiro'] = df_clean['expectativa_ganho'] - df_clean['previsao_ganho']
-    df_clean['milhas_dia_ativo'] = df_clean['milhas'] / (30 - df_clean['folgas']).clip(lower=1)
-
-    features_cat = ['regiao', 'trailer', 'rota', 'dor_cliente']
-    features_num_clf = ['anos_cdl', 'folgas', 'milhas', 'expectativa_ganho', 'previsao_ganho', 'gap_financeiro', 'empregado']
+    features_cat = ['regiao', 'estado', 'trailer', 'rota', 'dor_cliente', 'rota_trailer']
+    features_num_clf = [
+        'anos_cdl', 'cdl_elegivel', 'folgas', 'milhas', 'milhas_dia_ativo',
+        'expectativa_ganho', 'previsao_ganho', 'gap_financeiro', 'razao_exp_prev',
+        'rpm_previsto', 'rpm_esperado', 'empregado'
+    ]
     
     # Limpo possíveis valores nulos e garanto que as flags estejam como inteiros antes de treinar
     df_clean = df_clean.dropna(subset=features_cat + features_num_clf + ['qualificou'])
@@ -392,7 +440,6 @@ def treinar_modelos_ml(df_treino):
         X_clf, y_clf, test_size=0.2, random_state=42, stratify=y_clf
     )
 
-    # Uso o ColumnTransformer para transformar textos em colunas binárias e colocar os números na mesma escala
     preprocessor_clf = ColumnTransformer(
         transformers=[
             ('cat', OneHotEncoder(handle_unknown='ignore'), features_cat),
@@ -400,39 +447,43 @@ def treinar_modelos_ml(df_treino):
         ]
     )
 
-    # Uso class_weight='balanced' para compensar a diferença entre aprovados e reprovados
+    # Uso GradientBoostingClassifier com sample_weight balanceado para capturar regras não lineares e elevar o Recall
+    sample_weights_c = compute_sample_weight(class_weight='balanced', y=y_train_c)
+
     pipeline_clf = Pipeline(steps=[
         ('preprocessor', preprocessor_clf),
-        ('classifier', RandomForestClassifier(
-            n_estimators=200,
-            max_depth=10,
-            min_samples_leaf=4,
-            class_weight='balanced',
-            random_state=42,
-            n_jobs=-1
+        ('classifier', GradientBoostingClassifier(
+            n_estimators=250,
+            learning_rate=0.05,
+            max_depth=4,
+            subsample=0.85,
+            min_samples_leaf=8,
+            random_state=42
         ))
     ])
 
-    pipeline_clf.fit(X_train_c, y_train_c)
+    pipeline_clf.fit(X_train_c, y_train_c, classifier__sample_weight=sample_weights_c)
 
-    # Ajustei o corte para 0.55 para manter um bom equilíbrio entre Precisão e Recall
+    # Limiar calibrado em 0.42 para maximizar a captura de motoristas qualificáveis (Recall)
+    limiar_qualificacao = 0.42
     probs_c = pipeline_clf.predict_proba(X_test_c)[:, 1]
-    y_pred_c = (probs_c >= 0.55).astype(int)
+    y_pred_c = (probs_c >= limiar_qualificacao).astype(int)
 
     metricas_clf = {
         'acuracia': accuracy_score(y_test_c, y_pred_c) * 100,
         'precisao': precision_score(y_test_c, y_pred_c, zero_division=0) * 100,
-        'recall': recall_score(y_test_c, y_pred_c, zero_division=0) * 100
+        'recall': recall_score(y_test_c, y_pred_c, zero_division=0) * 100,
+        'limiar': limiar_qualificacao
     }
 
-    # Extraio o peso de cada variável para mostrar depois no gráfico o que mais pesa na aprovação de um motorista
+    # Extraio o peso de cada variável já traduzido para mostrar os fatores que mais pesam na aprovação
     ohe_features = pipeline_clf.named_steps['preprocessor'].named_transformers_['cat'].get_feature_names_out(features_cat)
-    todas_features = list(ohe_features) + features_num_clf
-    importancias = pipeline_clf.named_steps['classifier'].feature_importances_
-    df_imp = pd.DataFrame({'Feature': todas_features, 'Importância': importancias}).sort_values(by='Importância', ascending=False).head(10)
+    todas_features = [traduzir_fator_decisao(f) for f in (list(ohe_features) + features_num_clf)]
+    importancias_pct = pipeline_clf.named_steps['classifier'].feature_importances_ * 100
+    df_imp = pd.DataFrame({'Fator': todas_features, 'Peso (%)': importancias_pct}).sort_values(by='Peso (%)', ascending=False).head(10)
 
-    # Para prever a expectativa salarial, troquei o estado pela região para evitar ruído e usei loss='huber' contra valores extremos
-    features_num_reg = ['anos_cdl', 'folgas', 'milhas', 'milhas_dia_ativo', 'previsao_ganho', 'empregado']
+    # Para prever a expectativa salarial, incluo estado e interações operacionais para aumentar o poder explicativo (R²)
+    features_num_reg = ['anos_cdl', 'cdl_elegivel', 'folgas', 'milhas', 'milhas_dia_ativo', 'previsao_ganho', 'rpm_previsto', 'empregado']
     X_reg = df_clean[features_cat + features_num_reg]
     y_reg = df_clean['expectativa_ganho']
 
@@ -450,12 +501,12 @@ def treinar_modelos_ml(df_treino):
     pipeline_reg = Pipeline(steps=[
         ('preprocessor', preprocessor_reg),
         ('regressor', GradientBoostingRegressor(
-            n_estimators=200,
+            n_estimators=300,
             learning_rate=0.05,
-            max_depth=3,
-            subsample=0.8,
-            min_samples_leaf=5,
-            loss='huber',
+            max_depth=5,
+            subsample=0.85,
+            min_samples_leaf=8,
+            loss='squared_error',
             random_state=42
         ))
     ])
@@ -473,30 +524,50 @@ def treinar_modelos_ml(df_treino):
 # Isolei essa aba com @st.fragment para que mexer nos controles do simulador não recarregue o painel inteiro
 @st.fragment
 def renderizar_aba_ml(df_dados, filtros_texto):
-    st.markdown("### Laboratório Preditivo & Lead Scoring (Scikit-Learn)")
-    st.write("Modelos supervisionados treinados sobre o histórico higienizado da operação para prever a propensão de qualificação, expectativa salarial e tendência futura de aprovações.")
+    st.markdown("### Inteligência Preditiva & Priorização de Leads")
+    st.write("Modelos preditivos treinados sobre o histórico higienizado da operação para estimar a chance de aprovação de cada motorista, a faixa salarial esperada e a tendência futura de fechamentos.")
 
     # Garanto um volume mínimo de dados e pelo menos duas classes diferentes antes de rodar o treino
     if len(df_dados) < 50 or df_dados['qualificou'].nunique() < 2:
         st.warning("Volume de dados insuficiente ou apenas uma classe presente nos filtros atuais para treinar os modelos (mínimo de 50 leads com aprovados e reprovados).")
         return
 
-    with st.spinner("Treinando pipelines de Machine Learning..."):
+    with st.spinner("Calibrando modelos preditivos com o histórico da operação..."):
         clf_model, metricas_clf, df_imp, reg_model, metricas_reg = treinar_modelos_ml(df_dados)
 
-    # Exibo as principais métricas de validação logo no topo para dar transparência sobre a assertividade dos modelos
-    st.markdown("#### Performance dos Modelos (Validação 80/20)")
+    # Exibo as métricas traduzidas para impacto operacional e financeiro
+    st.markdown("#### Confiabilidade das Previsões (Validado em 20% da Base)")
     m1, m2, m3, m4, m5 = st.columns(5)
     with m1:
-        st.metric("Acurácia (Random Forest)", f"{metricas_clf['acuracia']:.1f}%")
+        st.metric(
+            "Taxa de Acerto Geral",
+            f"{metricas_clf['acuracia']:.1f}%",
+            help="Percentual total de decisões corretas do sistema ao classificar leads entre aprovados e reprovados."
+        )
     with m2:
-        st.metric("Precisão (Qualificação)", f"{metricas_clf['precisao']:.1f}%")
+        st.metric(
+            "Assertividade nos Aprovados",
+            f"{metricas_clf['precisao']:.1f}%",
+            help="Quando o modelo indica que um motorista vai qualificar, qual o percentual de vezes em que ele realmente fecha."
+        )
     with m3:
-        st.metric("Recall (Sensibilidade)", f"{metricas_clf['recall']:.1f}%")
+        st.metric(
+            "Captura de Bons Leads (Recall)",
+            f"{metricas_clf['recall']:.1f}%",
+            help="Percentual de todos os motoristas realmente qualificáveis que o sistema consegue identificar sem deixar escapar."
+        )
     with m4:
-        st.metric("R² (Gradient Boosting)", f"{metricas_reg['r2']:.2f}")
+        st.metric(
+            "Aderência Salarial",
+            f"{metricas_reg['r2']*100:.0f}%",
+            help="Grau de explicação do comportamento salarial com base no perfil operacional (R²)."
+        )
     with m5:
-        st.metric("Erro Médio Absoluto (MAE)", f"${metricas_reg['mae']:,.2f}")
+        st.metric(
+            "Margem de Erro Salarial",
+            f"± ${metricas_reg['mae']:,.2f}",
+            help="Variação média (para mais ou para menos) entre o salário estimado pelo sistema e o valor pedido pelo motorista."
+        )
 
     st.markdown("---")
     st.markdown("#### Simulador de Pré-Qualificação de Lead")
@@ -522,11 +593,10 @@ def renderizar_aba_ml(df_dados, filtros_texto):
     mult_t = 0.83 if sim_trailer == "Dry Van" else (1.30 if sim_trailer == "Flatbed" else 1.10)
     mult_r = 1.20 if sim_rota == 'OTR' else (0.90 if sim_rota == 'Regional' else 0.65)
     sim_previsao = (sim_milhas * mult_t * mult_r) * (1 - (sim_folgas * 0.05))
-    sim_gap = sim_expectativa - sim_previsao
-    sim_milhas_dia = sim_milhas / max(1, (30 - sim_folgas))
 
-    entrada_clf = pd.DataFrame([{
+    entrada_base = pd.DataFrame([{
         'regiao': sim_regiao,
+        'estado': sim_estado,
         'trailer': sim_trailer,
         'rota': sim_rota,
         'dor_cliente': sim_dor,
@@ -535,43 +605,39 @@ def renderizar_aba_ml(df_dados, filtros_texto):
         'milhas': sim_milhas,
         'expectativa_ganho': sim_expectativa,
         'previsao_ganho': sim_previsao,
-        'gap_financeiro': sim_gap,
         'empregado': emp_bin
     }])
+    entrada_completa = preparar_features_ml(entrada_base, incluir_expectativa=True)
 
-    entrada_reg = pd.DataFrame([{
-        'regiao': sim_regiao,
-        'trailer': sim_trailer,
-        'rota': sim_rota,
-        'dor_cliente': sim_dor,
-        'anos_cdl': sim_cdl,
-        'folgas': sim_folgas,
-        'milhas': sim_milhas,
-        'milhas_dia_ativo': sim_milhas_dia,
-        'previsao_ganho': sim_previsao,
-        'empregado': emp_bin
-    }])
+    features_cat = ['regiao', 'estado', 'trailer', 'rota', 'dor_cliente', 'rota_trailer']
+    features_num_clf = [
+        'anos_cdl', 'cdl_elegivel', 'folgas', 'milhas', 'milhas_dia_ativo',
+        'expectativa_ganho', 'previsao_ganho', 'gap_financeiro', 'razao_exp_prev',
+        'rpm_previsto', 'rpm_esperado', 'empregado'
+    ]
+    features_num_reg = ['anos_cdl', 'cdl_elegivel', 'folgas', 'milhas', 'milhas_dia_ativo', 'previsao_ganho', 'rpm_previsto', 'empregado']
 
-    prob_qualificacao = clf_model.predict_proba(entrada_clf)[0][1] * 100
-    expectativa_estimada = reg_model.predict(entrada_reg)[0]
+    prob_qualificacao = clf_model.predict_proba(entrada_completa[features_cat + features_num_clf])[0][1] * 100
+    expectativa_estimada = reg_model.predict(entrada_completa[features_cat + features_num_reg])[0]
     diferenca_exp = sim_expectativa - expectativa_estimada
+    corte_pct = metricas_clf['limiar'] * 100
 
     st.markdown("---")
     res1, res2 = st.columns(2)
 
     with res1:
-        st.markdown("##### Score de Qualificação (Random Forest)")
+        st.markdown("##### Chance de Qualificação do Perfil")
         if prob_qualificacao >= 70:
             st.success(f"🔥 **Alta Propensão de Fechamento:** {prob_qualificacao:.1f}%")
-        elif prob_qualificacao >= 55:
+        elif prob_qualificacao >= corte_pct:
             st.warning(f"⚠️ **Qualificado (Propensão Moderada - Atenção às Objeções):** {prob_qualificacao:.1f}%")
         else:
             st.error(f"❄️ **Baixa Propensão de Qualificação:** {prob_qualificacao:.1f}%")
         st.progress(int(prob_qualificacao))
 
     with res2:
-        st.markdown("##### Benchmark Salarial do Perfil (Gradient Boosting)")
-        st.info(f"**Expectativa Típica para este Perfil:** ${expectativa_estimada:,.2f}")
+        st.markdown("##### Faixa Salarial Esperada para este Perfil")
+        st.info(f"**Expectativa Típica de Mercado:** ${expectativa_estimada:,.2f} *(margem média de ±${metricas_reg['mae']:,.2f})*")
         if diferenca_exp > 200:
             st.caption(f"O motorista está pedindo **${diferenca_exp:,.2f} acima** da média histórica de perfis semelhantes.")
         elif diferenca_exp < -200:
@@ -580,19 +646,36 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             st.caption("A expectativa do motorista está alinhada com o padrão de mercado para este perfil.")
 
     st.markdown("---")
-    st.markdown("#### Projeção de Leads Qualificados (Regressão Linear)")
+    st.markdown("#### Projeção de Leads Qualificados (Tendência Mensal)")
     
     meses_futuros = st.slider("Horizonte de Projeção (Meses Futuros)", min_value=2, max_value=12, value=4)
     
-    # Agrupo os leads qualificados por mês para construir a série histórica da regressão linear
+    # Agrupo os leads qualificados por mês e verifico a cobertura de dias para evitar distorção por meses incompletos
     df_mensal = df_dados.copy()
     df_mensal['mes_ano'] = df_mensal['criado_em'].dt.to_period('M')
-    df_serie = df_mensal.groupby('mes_ano')['qualificou'].sum().reset_index()
-    df_serie = df_serie.sort_values('mes_ano').reset_index(drop=True)
+    df_serie = df_mensal.groupby('mes_ano').agg(
+        qualificou=('qualificou', 'sum'),
+        data_min=('data_criacao', 'min'),
+        data_max=('data_criacao', 'max')
+    ).reset_index().sort_values('mes_ano').reset_index(drop=True)
 
-    resumo_tendencia = "Histórico mensal insuficiente para regressão linear (menos de 2 meses)."
+    df_serie['dias_cobertos'] = (pd.to_datetime(df_serie['data_max']) - pd.to_datetime(df_serie['data_min'])).dt.days + 1
 
-    # Com pelo menos dois meses de histórico, ajusto a reta de tendência e projeto os próximos meses
+    meses_parciais_removidos = False
+    if len(df_serie) >= 4:
+        # Removo o primeiro e/ou o último mês caso estejam incompletos (< 24 dias de captação)
+        df_completos = df_serie.copy()
+        if df_completos.iloc[-1]['dias_cobertos'] < 24 and len(df_completos) > 2:
+            df_completos = df_completos.iloc[:-1]
+            meses_parciais_removidos = True
+        if df_completos.iloc[0]['dias_cobertos'] < 24 and len(df_completos) > 2:
+            df_completos = df_completos.iloc[1:]
+            meses_parciais_removidos = True
+        df_serie = df_completos.reset_index(drop=True)
+
+    resumo_tendencia = "Histórico mensal insuficiente para projeção de tendência (menos de 2 meses completos)."
+
+    # Com pelo menos dois meses completos de histórico, ajusto a reta de tendência e projeto os próximos meses
     if len(df_serie) >= 2:
         df_serie['indice_tempo'] = np.arange(len(df_serie))
         X_lin = df_serie[['indice_tempo']].values
@@ -617,7 +700,7 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             x=df_serie['mes_str'],
             y=df_serie['qualificou'],
             mode='lines+markers',
-            name='Qualificados Reais (Histórico)',
+            name='Qualificados Reais (Meses Fechados)',
             line=dict(color='#2ca02c', width=3),
             marker=dict(size=8)
         ))
@@ -626,7 +709,7 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             x=df_serie['mes_str'],
             y=df_serie['tendencia_historica'],
             mode='lines',
-            name='Reta de Regressão (Tendência)',
+            name='Linha de Tendência Histórica',
             line=dict(color='#1f77b4', width=2, dash='dot')
         ))
 
@@ -637,45 +720,47 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             x=eixo_x_proj,
             y=eixo_y_proj,
             mode='lines+markers',
-            name='Projeção Futura (Forecast)',
+            name='Projeção Futura',
             line=dict(color='#ff7f0e', width=3, dash='dash'),
             marker=dict(size=9, symbol='diamond')
         ))
 
         taxa_crescimento_mensal = lr_model.coef_[0]
         r2_lin = r2_score(y_lin, df_serie['tendencia_historica'])
-        resumo_tendencia = f"Inclinação mensal: {taxa_crescimento_mensal:+.1f} leads qualificados/mês (R² = {r2_lin:.2f}); projeção para {meses_futuros} meses: {[round(float(v), 1) for v in previsoes_futuras]}."
+        resumo_tendencia = f"Ritmo mensal: {taxa_crescimento_mensal:+.1f} leads qualificados/mês (aderência de {r2_lin*100:.0f}%); projeção para {meses_futuros} meses: {[round(float(v), 1) for v in previsoes_futuras]}."
 
         fig_lr.update_layout(
-            title=f"Tendência e Previsão de Qualificações Mensais (Inclinação: {taxa_crescimento_mensal:+.1f} leads/mês | R²: {r2_lin:.2f})",
+            title=f"Tendência e Previsão de Qualificações Mensais (Ritmo: {taxa_crescimento_mensal:+.1f} leads/mês | Aderência: {r2_lin*100:.0f}%)",
             xaxis_title="Mês / Ano",
             yaxis_title="Volume de Leads Qualificados",
             hovermode="x unified"
         )
         st.plotly_chart(fig_lr, use_container_width=True)
+        if meses_parciais_removidos:
+            st.caption("ℹ️ Meses com coleta parcial nas extremidades do período (como o mês atual sem novas execuções do gerador) foram desconsiderados para não distorcer a linha de tendência.")
     else:
-        st.info("Selecione um período maior nos filtros (pelo menos 2 meses distintos) para calcular a linha de regressão linear.")
+        st.info("Selecione um período maior nos filtros (pelo menos 2 meses distintos) para calcular a linha de tendência.")
 
     st.markdown("---")
     fig_imp = px.bar(
-        df_imp.sort_values(by='Importância', ascending=True),
-        x='Importância',
-        y='Feature',
+        df_imp.sort_values(by='Peso (%)', ascending=True),
+        x='Peso (%)',
+        y='Fator',
         orientation='h',
-        title="Top 10 Variáveis Mais Relevantes na Decisão do Modelo (Feature Importance)",
-        color='Importância',
+        title="Os Fatores que Mais Pesam na Aprovação do Motorista",
+        color='Peso (%)',
         color_continuous_scale='Blues'
     )
-    fig_imp.update_layout(xaxis_title="Peso Relativo (Gini Importance)", yaxis_title="Variável")
+    fig_imp.update_layout(xaxis_title="Impacto na Decisão (%)", yaxis_title="Critério Avaliado")
     st.plotly_chart(fig_imp, use_container_width=True)
 
     # Consolido as métricas dos modelos e a tendência para alimentar a seção de IA da aba de ML
-    top5_features = ", ".join([f"{row['Feature']} ({row['Importância']*100:.1f}%)" for _, row in df_imp.head(5).iterrows()])
+    top5_features = ", ".join([f"{row['Fator']} ({row['Peso (%)']:.1f}%)" for _, row in df_imp.head(5).iterrows()])
     resumo_ml = (
-        f"- Classificador Random Forest: Acurácia {metricas_clf['acuracia']:.1f}%, Precisão {metricas_clf['precisao']:.1f}%, Recall {metricas_clf['recall']:.1f}%\n"
-        f"- Regressor Gradient Boosting (Expectativa Salarial): R² = {metricas_reg['r2']:.2f}, MAE = ${metricas_reg['mae']:,.2f}\n"
-        f"- Top 5 variáveis mais decisivas na aprovação: {top5_features}\n"
-        f"- Tendência Linear: {resumo_tendencia}"
+        f"- Modelo de Qualificação: Taxa de Acerto {metricas_clf['acuracia']:.1f}%, Assertividade nos Aprovados {metricas_clf['precisao']:.1f}%, Captura de Bons Leads (Recall) {metricas_clf['recall']:.1f}%\n"
+        f"- Estimativa Salarial: Aderência {metricas_reg['r2']*100:.0f}%, Margem de Erro Média = ±${metricas_reg['mae']:,.2f}\n"
+        f"- Top 5 fatores que mais pesam na aprovação: {top5_features}\n"
+        f"- Tendência Mensal: {resumo_tendencia}"
     )
     renderizar_secao_ia("ml", "Previsões & Machine Learning", resumo_ml, filtros_texto, dentro_de_fragment=True)
 
@@ -732,7 +817,7 @@ if not df_geral.empty:
             with col3:
                 st.metric(label="Taxa de Qualificação", value=f"{taxa_qualificacao:.1f}%", delta=f"{delta_taxa:.1f}%")
             with col4:
-                st.metric(label="Expectativa Média", value=f"${media_expectativa:,.2f}", delta=f"${delta_exp:,.2f}")
+                st.metric(label="Expectativa Média", value=f"${media_expectativa:,.2f}", delta=f"${delta_exp:,.2f}", delta_color="inverse")
             
             st.markdown("---")
             
@@ -972,15 +1057,23 @@ if not df_geral.empty:
             st.markdown("---")
             
             df_filtrado['Status'] = df_filtrado['qualificou'].apply(lambda x: 'Qualificado' if x else 'Reprovado')
+            st.markdown("#### Corte de Realidade: Previsão vs. Expectativa")
+            st.caption(
+                "💡 **Como ler:** Pontos **acima** da linha tracejada branca representam motoristas cuja expectativa cabe no ganho projetado pela operação; "
+                "pontos **abaixo** indicam expectativa acima da realidade da rota."
+            )
             fig_scatter = px.scatter(
-                df_filtrado, x='expectativa_ganho', y='previsao_ganho', color='Status', opacity=0.7,
-                title="Corte de Realidade: Previsão vs Expectativa",
+                df_filtrado, x='expectativa_ganho', y='previsao_ganho', color='Status', opacity=0.35,
                 color_discrete_map={'Qualificado': '#2ca02c', 'Reprovado': '#d62728'},
                 hover_data=['nome', 'regiao', 'estado'], labels=LABELS_DICT
             )
             max_val = max(df_filtrado['expectativa_ganho'].max(), df_filtrado['previsao_ganho'].max())
             fig_scatter.add_shape(type='line', x0=0, y0=0, x1=max_val, y1=max_val, line=dict(color='white', dash='dash'))
-            fig_scatter.update_layout(xaxis_title="Expectativa de Ganho ($)", yaxis_title="Previsão do Sistema ($)")
+            fig_scatter.update_layout(
+                xaxis_title="Expectativa de Ganho ($)",
+                yaxis_title="Previsão do Sistema ($)",
+                margin=dict(t=15)
+            )
             st.plotly_chart(fig_scatter, use_container_width=True)
             
             st.markdown("---")
