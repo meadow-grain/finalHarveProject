@@ -1020,15 +1020,26 @@ if not df_geral.empty:
             renderizar_secao_ia("icp", "Raio-X do ICP", resumo_icp, filtros_ativos_txt)
 
         with tab4:
+            df_filtrado['Status'] = df_filtrado['qualificou'].apply(lambda x: 'Qualificado' if x else 'Reprovado')
             col_fin1, col_fin2 = st.columns(2)
             
             with col_fin1:
-                faixas_exp = [0, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 10000]
-                labels_exp = ['< $1000', '$1000-$1500', '$1500-$2000', '$2000-$2500', '$2500-$3000', '$3000-$3500', '$3500-$4000', '> $4000']
-                df_filtrado['grupo_expectativa'] = pd.cut(df_filtrado['expectativa_ganho'], bins=faixas_exp, labels=labels_exp)
-                df_exp = df_filtrado.groupby('grupo_expectativa', observed=False).size().reset_index(name='contagem')
-                fig_exp = px.bar(df_exp, x='grupo_expectativa', y='contagem', title="Distribuição de Expectativa de Ganhos", color_discrete_sequence=['#9467bd'], labels=LABELS_DICT)
-                fig_exp.update_layout(xaxis_title="Faixa de Expectativa ($)", yaxis_title="Volume de Leads")
+                fig_exp = px.histogram(
+                    df_filtrado,
+                    x='expectativa_ganho',
+                    color='Status',
+                    nbins=25,
+                    barmode='overlay',
+                    opacity=0.75,
+                    title="Histograma de Expectativa de Ganhos ($)",
+                    color_discrete_map={'Qualificado': '#2ca02c', 'Reprovado': '#d62728'},
+                    labels=LABELS_DICT
+                )
+                fig_exp.update_layout(
+                    xaxis_title="Expectativa de Ganho ($)",
+                    yaxis_title="Frequência (Volume de Leads)",
+                    bargap=0.05
+                )
                 st.plotly_chart(fig_exp, use_container_width=True)
                 
             with col_fin2:
