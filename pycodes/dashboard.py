@@ -1015,7 +1015,6 @@ if not df_geral.empty:
             col_fin1, col_fin2 = st.columns(2)
             
             with col_fin1:
-                # Define intervalos de $500 (ou $100 se o filtro estiver muito estreito) para replicar o histograma com percentuais no tooltip
                 exp_min, exp_max = df_filtrado['expectativa_ganho'].min(), df_filtrado['expectativa_ganho'].max()
                 passo = 100 if (exp_max - exp_min) <= 1500 else 500
                 inicio_bin = int(np.floor(exp_min / passo) * passo)
@@ -1024,6 +1023,7 @@ if not df_geral.empty:
                     fim_bin = inicio_bin + passo
 
                 bins = np.arange(inicio_bin, fim_bin + passo, passo)
+                centros_bins = bins[:-1] + (passo / 2)
                 labels_bins = [f"${b:,.0f} - ${b + passo:,.0f}" for b in bins[:-1]]
 
                 faixas_series = pd.cut(
@@ -1039,6 +1039,7 @@ if not df_geral.empty:
                     .rename_axis('Faixa')
                     .reset_index()
                 )
+                df_hist['Centro'] = centros_bins
 
                 total_faixa = (df_hist['Reprovado'] + df_hist['Qualificado']).replace(0, np.nan)
                 df_hist['pct_reprov'] = ((df_hist['Reprovado'] / total_faixa) * 100).fillna(0.0)
@@ -1046,30 +1047,35 @@ if not df_geral.empty:
 
                 fig_exp = go.Figure()
                 fig_exp.add_trace(go.Bar(
-                    x=df_hist['Faixa'],
+                    x=df_hist['Centro'],
                     y=df_hist['Reprovado'],
+                    width=passo * 0.92,
                     name='Reprovado',
                     marker_color='#d62728',
                     opacity=0.75,
-                    customdata=df_hist['pct_reprov'],
-                    hovertemplate="<b>Reprovado:</b> %{y:,} (%{customdata:.1f}%)<extra></extra>"
+                    customdata=np.stack((df_hist['Faixa'], df_hist['pct_reprov']), axis=-1),
+                    hovertemplate="<b>Faixa: %{customdata[0]}</b><br>Reprovado: %{y:,} (%{customdata[1]:.1f}%)<extra></extra>"
                 ))
                 fig_exp.add_trace(go.Bar(
-                    x=df_hist['Faixa'],
+                    x=df_hist['Centro'],
                     y=df_hist['Qualificado'],
+                    width=passo * 0.92,
                     name='Qualificado',
                     marker_color='#2ca02c',
                     opacity=0.85,
-                    customdata=df_hist['pct_qual'],
-                    hovertemplate="<b>Qualificado:</b> %{y:,} (%{customdata:.1f}%)<extra></extra>"
+                    customdata=np.stack((df_hist['Faixa'], df_hist['pct_qual']), axis=-1),
+                    hovertemplate="Qualificado: %{y:,} (%{customdata[1]:.1f}%)<extra></extra>"
                 ))
 
                 fig_exp.update_layout(
                     title="Histograma de Expectativa de Ganhos ($)",
                     barmode='overlay',
-                    bargap=0.05,
                     hovermode='x unified',
-                    xaxis_title="Expectativa de Ganho ($)",
+                    xaxis=dict(
+                        title="Expectativa de Ganho ($)",
+                        tickprefix="$",
+                        dtick=1000 if passo == 500 else 200
+                    ),
                     yaxis_title="Frequência (Volume de Leads)",
                     legend_title_text="Status"
                 )
