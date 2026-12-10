@@ -132,15 +132,6 @@ if df_bruto.empty:
 # Rodo o ETL antes de montar os filtros para que os menus não exibam estados, rotas ou equipamentos sujos
 df_limpo_total, log_etl = executar_pipeline_etl(df_bruto)
 
-# Bloco visual para demonstrar o funcionamento do ETL e o saneamento da base em tempo real
-with st.expander("🛠️ Auditoria de Qualidade de Dados (Pipeline ETL Ativo)", expanded=False):
-    e1, e2, e3, e4, e5 = st.columns(5)
-    e1.metric("Registros Extraídos (Bronze)", f"{log_etl['brutos']:,}")
-    e2.metric("Duplicados Removidos", f"{log_etl['duplicados']:,}")
-    e3.metric("Textos/Nulos Padronizados", f"{log_etl['textos_padronizados']:,}")
-    e4.metric("Números Inválidos Corrigidos", f"{log_etl['numeros_corrigidos']:,}")
-    e5.metric("Outliers Salariais Tratados", f"{log_etl['outliers_tratados']:,}")
-
 df_limpo_total['criado_em'] = pd.to_datetime(df_limpo_total['criado_em'])
 df_limpo_total['data_criacao'] = df_limpo_total['criado_em'].dt.date
 
@@ -1024,21 +1015,63 @@ if not df_geral.empty:
             col_fin1, col_fin2 = st.columns(2)
             
             with col_fin1:
-                fig_exp = px.histogram(
-                    df_filtrado,
-                    x='expectativa_ganho',
-                    color='Status',
-                    nbins=25,
-                    barmode='overlay',
-                    opacity=0.75,
-                    title="Histograma de Expectativa de Ganhos ($)",
-                    color_discrete_map={'Qualificado': '#2ca02c', 'Reprovado': '#d62728'},
-                    labels=LABELS_DICT
+                # Define intervalos de $500 (ou $100 se o filtro estiver muito estreito) para replicar o histograma com percentuais no tooltip
+                exp_min, exp_max = df_filtrado['expectativa_ganho'].min(), df_filtrado['expectativa_ganho'].max()
+                passo = 100 if (exp_max - exp_min) <= 1500 else 500
+                inicio_bin = int(np.floor(exp_min / passo) * passo)
+                fim_bin = int(np.ceil(exp_max / passo) * passo)
+                if fim_bin <= inicio_bin:
+                    fim_bin = inicio_bin + passo
+
+                bins = np.arange(inicio_bin, fim_bin + passo, passo)
+                labels_bins = [f"${b:,.0f} - ${b + passo:,.0f}" for b in bins[:-1]]
+
+                faixas_series = pd.cut(
+                    df_filtrado['expectativa_ganho'],
+                    bins=bins,
+                    labels=labels_bins,
+                    include_lowest=True
                 )
+
+                df_hist = (
+                    pd.crosstab(faixas_series, df_filtrado['Status'])
+                    .reindex(index=labels_bins, columns=['Reprovado', 'Qualificado'], fill_value=0)
+                    .rename_axis('Faixa')
+                    .reset_index()
+                )
+
+                total_faixa = (df_hist['Reprovado'] + df_hist['Qualificado']).replace(0, np.nan)
+                df_hist['pct_reprov'] = ((df_hist['Reprovado'] / total_faixa) * 100).fillna(0.0)
+                df_hist['pct_qual'] = ((df_hist['Qualificado'] / total_faixa) * 100).fillna(0.0)
+
+                fig_exp = go.Figure()
+                fig_exp.add_trace(go.Bar(
+                    x=df_hist['Faixa'],
+                    y=df_hist['Reprovado'],
+                    name='Reprovado',
+                    marker_color='#d62728',
+                    opacity=0.75,
+                    customdata=df_hist['pct_reprov'],
+                    hovertemplate="<b>Reprovado:</b> %{y:,} (%{customdata:.1f}%)<extra></extra>"
+                ))
+                fig_exp.add_trace(go.Bar(
+                    x=df_hist['Faixa'],
+                    y=df_hist['Qualificado'],
+                    name='Qualificado',
+                    marker_color='#2ca02c',
+                    opacity=0.85,
+                    customdata=df_hist['pct_qual'],
+                    hovertemplate="<b>Qualificado:</b> %{y:,} (%{customdata:.1f}%)<extra></extra>"
+                ))
+
                 fig_exp.update_layout(
+                    title="Histograma de Expectativa de Ganhos ($)",
+                    barmode='overlay',
+                    bargap=0.05,
+                    hovermode='x unified',
                     xaxis_title="Expectativa de Ganho ($)",
                     yaxis_title="Frequência (Volume de Leads)",
-                    bargap=0.05
+                    legend_title_text="Status"
                 )
                 st.plotly_chart(fig_exp, use_container_width=True)
                 
@@ -1067,7 +1100,6 @@ if not df_geral.empty:
                 
             st.markdown("---")
             
-            df_filtrado['Status'] = df_filtrado['qualificou'].apply(lambda x: 'Qualificado' if x else 'Reprovado')
             st.markdown("#### Corte de Realidade: Previsão vs. Expectativa")
             st.caption(
                 "💡 **Como ler:** Pontos **acima** da linha tracejada branca representam motoristas cuja expectativa cabe no ganho projetado pela operação; "
@@ -1132,16 +1164,28 @@ if not df_geral.empty:
             col_op1, col_op2 = st.columns(2)
             
             with col_op1:
-                df_esforco = df_filtrado.groupby(['folgas', 'rota'], as_index=False)['previsao_ganho'].mean()
-                fig_esforco = px.bar(
-                    df_esforco, x='folgas', y='previsao_ganho', color='rota', barmode='group',
-                    title="Média de Ganhos vs. Dias de Folga",
-                    color_discrete_sequence=['#1f77b4', '#ff7f0e', '#2ca02c'], labels=LABELS_DICT
+                df_esforco = (
+                    df_filtrado.groupby(['folgas', 'rota'], as_index=False)
+                    .agg(previsao_ganho=('previsao_ganho', 'mean'), leads=('nome', 'count'))
                 )
+                fig_esforco = px.line(
+                    df_esforco,
+                    x='folgas',
+                    y='previsao_ganho',
+                    color='rota',
+                    markers=True,
+                    hover_data={'leads': True, 'previsao_ganho': ':,.2f'},
+                    title="Média de Ganhos vs. Dias de Folga",
+                    category_orders={'rota': ['OTR', 'Regional', 'Local']},
+                    color_discrete_map={'OTR': '#1f77b4', 'Regional': '#ff7f0e', 'Local': '#2ca02c'},
+                    labels={**LABELS_DICT, 'leads': 'Volume de Leads'}
+                )
+                fig_esforco.update_traces(line=dict(width=3), marker=dict(size=9))
                 fig_esforco.update_layout(
-                    xaxis_title="Dias de Folga (Mês)", 
+                    xaxis_title="Dias de Folga (Mês)",
                     yaxis_title="Previsão Média de Ganhos ($)",
-                    xaxis=dict(dtick=1)
+                    xaxis=dict(dtick=1),
+                    hovermode="x unified"
                 )
                 st.plotly_chart(fig_esforco, use_container_width=True)
                 
@@ -1198,3 +1242,13 @@ if not df_geral.empty:
             renderizar_aba_ml(df_geral, filtros_ativos_txt)
 else:
     st.warning("Nenhum dado encontrado na base de dados para construir o painel.")
+
+# Bloco visual no rodapé da página (abaixo do Consultor IA) para auditoria do saneamento da base
+st.write("")
+with st.expander("🛠️ Auditoria de Qualidade de Dados (Pipeline ETL Ativo)", expanded=False):
+    e1, e2, e3, e4, e5 = st.columns(5)
+    e1.metric("Registros Extraídos (Bronze)", f"{log_etl['brutos']:,}")
+    e2.metric("Duplicados Removidos", f"{log_etl['duplicados']:,}")
+    e3.metric("Textos/Nulos Padronizados", f"{log_etl['textos_padronizados']:,}")
+    e4.metric("Números Inválidos Corrigidos", f"{log_etl['numeros_corrigidos']:,}")
+    e5.metric("Outliers Salariais Tratados", f"{log_etl['outliers_tratados']:,}")
