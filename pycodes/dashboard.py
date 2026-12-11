@@ -180,7 +180,7 @@ def executar_pipeline_etl(df_raw):
     # 5. Recálculo da previsão de ganho após a limpeza para garantir consistência financeira
     mult_t = np.where(df['trailer'] == 'Dry Van', 0.83, np.where(df['trailer'] == 'Flatbed', 1.30, 1.10))
     mult_r = np.where(df['rota'] == 'OTR', 1.20, np.where(df['rota'] == 'Regional', 0.90, 0.65))
-    df['previsao_ganho'] = ((df['milhas'] * mult_t * mult_r) * (1 - (df['folgas'] * 0.05))).round(2)
+    df['previsao_ganho'] = ((df['milhas'] * mult_t * mult_r) * (1 - (df['folgas'] * 0.05)) * 1.20).round(2)
 
     return df, auditoria
 
@@ -427,7 +427,7 @@ else:
 
     df_geral = df_limpo_total[mask_global].copy()
 
-# Centralizo a engenharia de atributos para manter 100% de consistência entre o treino e o simulador
+# Desafio 4: Preparação de Features para Modelos de Machine Learning
 def preparar_features_ml(df_base, incluir_expectativa=True):
     df_feat = df_base.copy()
     df_feat['cdl_elegivel'] = ((df_feat['anos_cdl'] >= 1) & (df_feat['anos_cdl'] <= 30)).astype(int)
