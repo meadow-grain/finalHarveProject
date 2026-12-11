@@ -22,13 +22,56 @@ st_autorefresh(interval=30000, limit=None, key="atualizacao_leads")
 # Defini o título da aba e deixei o layout em modo wide para aproveitar melhor o espaço da tela
 st.set_page_config(page_title="Dashboard - Leasing", page_icon="📊", layout="wide")
 
-# Estilização embutida em azul pasteurizado (#5A86AD) para filtros, botões e abas sem criar arquivos extras
+# Estilização embutida em azul pasteurizado (#5A86AD) para filtros (slicers), abas e botões
 st.markdown("""
 <style>
+    :root, .stApp {
+        --primary-color: #5A86AD !important;
+    }
+
     /* Tags dos filtros multiselect na barra lateral */
-    span[data-baseweb="tag"] {
+    section[data-testid="stSidebar"] span[data-baseweb="tag"],
+    [data-testid="stMultiSelect"] span[data-baseweb="tag"] {
         background-color: #5A86AD !important;
         color: #FFFFFF !important;
+    }
+    section[data-testid="stSidebar"] span[data-baseweb="tag"] svg,
+    [data-testid="stMultiSelect"] span[data-baseweb="tag"] svg {
+        fill: #FFFFFF !important;
+    }
+
+    /* Borda de foco dos campos de filtro */
+    section[data-testid="stSidebar"] div[data-baseweb="select"] > div:focus-within,
+    section[data-testid="stSidebar"] div[data-baseweb="input"]:focus-within {
+        border-color: #5A86AD !important;
+    }
+
+    /* Slider (Anos de CDL) */
+    [data-testid="stSlider"] [role="slider"] {
+        background-color: #5A86AD !important;
+        border-color: #5A86AD !important;
+    }
+    [data-testid="stSliderThumbValue"] {
+        color: #7BA7CC !important;
+    }
+    [data-testid="stSlider"] [data-baseweb="slider"] > div > div > div:nth-child(2) {
+        background: #5A86AD !important;
+    }
+
+    /* Radio button (Status de Qualificação) */
+    [data-testid="stRadio"] label:has(input:checked) > div:first-child,
+    [data-testid="stRadio"] [aria-checked="true"] > div:first-child {
+        background-color: #5A86AD !important;
+        border-color: #5A86AD !important;
+    }
+
+    /* Abas: texto ativo, hover e barra indicadora inferior */
+    [data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] p,
+    [data-testid="stTabs"] button[data-baseweb="tab"]:hover p {
+        color: #7BA7CC !important;
+    }
+    [data-testid="stTabs"] div[data-baseweb="tab-highlight"] {
+        background-color: #5A86AD !important;
     }
 
     /* Botão primário (Consultor IA) */
@@ -42,14 +85,6 @@ st.markdown("""
     button[kind="primary"]:hover {
         background-color: #4A7396 !important;
         border-color: #4A7396 !important;
-    }
-
-    /* Aba ativa e linha indicadora */
-    button[data-baseweb="tab"][aria-selected="true"] {
-        color: #7BA7CC !important;
-    }
-    div[data-baseweb="tab-highlight"] {
-        background-color: #5A86AD !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -184,6 +219,7 @@ regioes_unicas = sorted(df_regioes_temp['regiao'].unique())
 # Traduzi os nomes técnicos das colunas para deixar os rótulos dos gráficos bem mais amigáveis
 LABELS_DICT = {
     'contagem': 'Volume de Leads',
+    'pct_faixa': 'Proporção (%)',
     'faixa_experiencia': 'Tempo de CDL',
     'rota': 'Rota',
     'trailer': 'Equipamento',
@@ -727,7 +763,8 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             mode='lines+markers',
             name='Qualificados Reais (Meses Fechados)',
             line=dict(color='#2ca02c', width=3),
-            marker=dict(size=8)
+            marker=dict(size=8),
+            hovertemplate="Realizado: <b>%{y:,} leads</b><extra></extra>"
         ))
 
         fig_lr.add_trace(go.Scatter(
@@ -735,7 +772,8 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             y=df_serie['tendencia_historica'],
             mode='lines',
             name='Linha de Tendência Histórica',
-            line=dict(color='#1f77b4', width=2, dash='dot')
+            line=dict(color='#1f77b4', width=2, dash='dot'),
+            hovertemplate="Tendência: <b>%{y:,.1f} leads</b><extra></extra>"
         ))
 
         eixo_x_proj = [df_serie['mes_str'].iloc[-1]] + periodos_futuros
@@ -747,7 +785,8 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             mode='lines+markers',
             name='Projeção Futura',
             line=dict(color='#ff7f0e', width=3, dash='dash'),
-            marker=dict(size=9, symbol='diamond')
+            marker=dict(size=9, symbol='diamond'),
+            hovertemplate="Projeção: <b>%{y:,.1f} leads</b><extra></extra>"
         ))
 
         taxa_crescimento_mensal = lr_model.coef_[0]
@@ -776,6 +815,10 @@ def renderizar_aba_ml(df_dados, filtros_texto):
         color='Peso (%)',
         color_continuous_scale='Blues'
     )
+    fig_imp.update_traces(
+        hovertemplate="<b>%{y}</b><br>Impacto na Decisão: <b>%{x:.1f}%</b><extra></extra>"
+    )
+    fig_imp.update_coloraxes(colorbar_title="Impacto (%)", colorbar_ticksuffix="%")
     fig_imp.update_layout(xaxis_title="Impacto na Decisão (%)", yaxis_title="Critério Avaliado")
     st.plotly_chart(fig_imp, use_container_width=True)
 
@@ -851,7 +894,20 @@ if not df_geral.empty:
             # Desafio 2: Captação ao longo dos meses filtrável.
             with col_graf1:
                 df_evolucao = df_filtrado.groupby('data_criacao').size().reset_index(name='leads')
-                fig_evolucao = px.area(df_evolucao, x='data_criacao', y='leads', title="Evolução da Captação", markers=True, labels=LABELS_DICT)
+                total_periodo = max(int(df_evolucao['leads'].sum()), 1)
+                df_evolucao['pct_total'] = (df_evolucao['leads'] / total_periodo) * 100
+                fig_evolucao = px.area(
+                    df_evolucao,
+                    x='data_criacao',
+                    y='leads',
+                    title="Evolução da Captação",
+                    markers=True,
+                    custom_data=['pct_total'],
+                    labels=LABELS_DICT
+                )
+                fig_evolucao.update_traces(
+                    hovertemplate="<b>Data: %{x|%d/%m/%Y}</b><br>Captados: <b>%{y:,} leads</b> (%{customdata[0]:.1f}% do período)<extra></extra>"
+                )
                 fig_evolucao.update_layout(xaxis_title="Data de Captação", yaxis_title="Volume de Leads")
                 st.plotly_chart(fig_evolucao, use_container_width=True)
                 
@@ -862,6 +918,10 @@ if not df_geral.empty:
                     valores=[total_leads, perfil_valido, leads_qualificados]
                 )
                 fig_funil = px.funnel(dados_funil, x='valores', y='etapa', title="Funil de Qualificação", color_discrete_sequence=['#1f77b4', '#ff7f0e', '#2ca02c'], labels=LABELS_DICT)
+                fig_funil.update_traces(
+                    textinfo="value+percent initial",
+                    hovertemplate="<b>%{y}</b><br>Volume: <b>%{x:,} leads</b><br>Conversão vs. Total Captado: <b>%{percentInitial:.1%}</b><br>Conversão vs. Etapa Anterior: <b>%{percentPrevious:.1%}</b><extra></extra>"
+                )
                 fig_funil.update_layout(yaxis_title="")
                 st.plotly_chart(fig_funil, use_container_width=True)
 
@@ -900,20 +960,33 @@ if not df_geral.empty:
                 
                 fig_mapa = px.choropleth(
                     df_mapa, locations='estado', locationmode="USA-states", color='taxa_qual', scope="usa",
-                    hover_data=['total', 'qualificados'],
+                    custom_data=['total', 'qualificados', 'taxa_qual'],
                     title="Eficiência Geográfica: Taxa de Qualificação por Estado (%)", 
                     color_continuous_scale="Greens", labels=LABELS_DICT
                 )
+                fig_mapa.update_traces(
+                    hovertemplate="<b>Estado: %{location}</b><br>Taxa de Qualificação: <b>%{customdata[2]:.1f}%</b><br>Qualificados: <b>%{customdata[1]:,}</b> de <b>%{customdata[0]:,}</b> leads<extra></extra>"
+                )
+                fig_mapa.update_coloraxes(colorbar_title="Taxa (%)", colorbar_ticksuffix="%")
                 fig_mapa.update_layout(margin=dict(l=0, r=0, t=40, b=0))
                 st.plotly_chart(fig_mapa, use_container_width=True)
 
             with col_geo2:
                 df_qual_reg = df_filtrado.groupby(['regiao', 'qualificou']).size().reset_index(name='contagem')
                 df_qual_reg['Status'] = df_qual_reg['qualificou'].apply(lambda x: 'Qualificado' if x else 'Reprovado')
+                df_qual_reg['pct_regiao'] = (
+                    df_qual_reg['contagem']
+                    / df_qual_reg.groupby('regiao')['contagem'].transform('sum').replace(0, np.nan)
+                    * 100
+                ).fillna(0.0)
                 fig_qual_reg = px.bar(
                     df_qual_reg, x='regiao', y='contagem', color='Status', barmode='group',
+                    custom_data=['pct_regiao'],
                     title="Status por Região",
                     color_discrete_map={'Qualificado': '#2ca02c', 'Reprovado': '#d62728'}, labels=LABELS_DICT
+                )
+                fig_qual_reg.update_traces(
+                    hovertemplate="<b>Região: %{x}</b> (%{fullData.name})<br>Volume: <b>%{y:,} leads</b> (%{customdata[0]:.1f}% da região)<extra></extra>"
                 )
                 fig_qual_reg.update_layout(xaxis_title="Região", yaxis_title="Volume de Leads")
                 st.plotly_chart(fig_qual_reg, use_container_width=True)
@@ -924,10 +997,19 @@ if not df_geral.empty:
             
             with col_geo3:
                 df_rota_regiao = df_filtrado.groupby(['regiao', 'rota']).size().reset_index(name='contagem')
+                df_rota_regiao['pct_regiao'] = (
+                    df_rota_regiao['contagem']
+                    / df_rota_regiao.groupby('regiao')['contagem'].transform('sum').replace(0, np.nan)
+                    * 100
+                ).fillna(0.0)
                 fig_rota_regiao = px.bar(
                     df_rota_regiao, x='contagem', y='regiao', color='rota', orientation='h',
+                    custom_data=['pct_regiao'],
                     title="Preferência de Rota por Região",
                     color_discrete_sequence=['#1f77b4', '#ff7f0e', '#2ca02c'], labels=LABELS_DICT
+                )
+                fig_rota_regiao.update_traces(
+                    hovertemplate="<b>Região: %{y}</b> — Rota: <b>%{fullData.name}</b><br>Volume: <b>%{x:,} leads</b> (%{customdata[0]:.1f}% da região)<extra></extra>"
                 )
                 fig_rota_regiao.update_layout(barmode='stack', yaxis={'categoryorder':'total ascending'}, xaxis_title="Volume de Leads", yaxis_title="Região")
                 st.plotly_chart(fig_rota_regiao, use_container_width=True)
@@ -969,7 +1051,7 @@ if not df_geral.empty:
                     ),
                     textfont=dict(color='#F0F2F6', size=13),
                     textinfo="label+percent parent",
-                    hovertemplate="<b>%{label}</b><br>Volume: %{value:,} leads<br>Participação no bloco: %{percentParent:.1%}<extra></extra>"
+                    hovertemplate="<b>%{label}</b><br>Volume: <b>%{value:,} leads</b><br>Participação no bloco: <b>%{percentParent:.1%}</b><br>Participação geral: <b>%{percentRoot:.1%}</b><extra></extra>"
                 )
                 fig_treemap.update_layout(
                     margin=dict(l=0, r=0, t=40, b=0),
@@ -996,22 +1078,42 @@ if not df_geral.empty:
             
             with col_icp1:
                 df_icp = df_filtrado.groupby(['faixa_experiencia', 'rota'], observed=False).size().reset_index(name='contagem')
+                df_icp['pct_faixa'] = (
+                    df_icp['contagem']
+                    / df_icp.groupby('faixa_experiencia', observed=False)['contagem'].transform('sum').replace(0, np.nan)
+                    * 100
+                ).fillna(0.0)
                 fig_icp = px.bar(
-                    df_icp, x='faixa_experiencia', y='contagem', color='rota',
+                    df_icp, x='faixa_experiencia', y='pct_faixa', color='rota',
+                    custom_data=['contagem', 'pct_faixa'],
                     title="Migração de Perfil: Rota por Tempo de CDL",
                     color_discrete_sequence=['#1f77b4', '#ff7f0e', '#2ca02c'], labels=LABELS_DICT
                 )
+                fig_icp.update_traces(
+                    hovertemplate="<b>Tempo de CDL: %{x}</b> — Rota: <b>%{fullData.name}</b><br>Participação: <b>%{customdata[1]:.1f}%</b> (%{customdata[0]:,} leads)<extra></extra>"
+                )
                 fig_icp.update_layout(
-                    barmode='stack', barnorm='percent', xaxis_title="Anos de CDL", yaxis_title="Proporção (%)",
+                    barmode='stack',
+                    xaxis_title="Anos de CDL",
+                    yaxis=dict(title="Proporção (%)", range=[0, 100], ticksuffix="%"),
                     xaxis={'categoryorder':'array', 'categoryarray':labels_cdl}
                 )
                 st.plotly_chart(fig_icp, use_container_width=True)
                 
             with col_icp2:
                 df_trailer_cdl = df_filtrado.groupby(['faixa_experiencia', 'trailer'], observed=False).size().reset_index(name='contagem')
+                df_trailer_cdl['pct_faixa'] = (
+                    df_trailer_cdl['contagem']
+                    / df_trailer_cdl.groupby('faixa_experiencia', observed=False)['contagem'].transform('sum').replace(0, np.nan)
+                    * 100
+                ).fillna(0.0)
                 fig_trailer_cdl = px.bar(
                     df_trailer_cdl, x='faixa_experiencia', y='contagem', color='trailer', barmode='group',
+                    custom_data=['pct_faixa'],
                     title="Preferência de Equipamento por Maturidade (CDL)", labels=LABELS_DICT
+                )
+                fig_trailer_cdl.update_traces(
+                    hovertemplate="<b>Tempo de CDL: %{x}</b> — Equipamento: <b>%{fullData.name}</b><br>Volume: <b>%{y:,} leads</b> (%{customdata[0]:.1f}% da faixa)<extra></extra>"
                 )
                 fig_trailer_cdl.update_layout(
                     xaxis_title="Anos de CDL", yaxis_title="Volume de Leads",
@@ -1030,14 +1132,28 @@ if not df_geral.empty:
                     df_dores, names='dor_cliente', values='contagem', hole=0.4,
                     title="Matriz de Dores e Motivações Principais", labels=LABELS_DICT
                 )
+                fig_dores.update_traces(
+                    textinfo='percent',
+                    hovertemplate="<b>Motivação: %{label}</b><br>Volume: <b>%{value:,} leads</b><br>Participação: <b>%{percent:.1%}</b><extra></extra>"
+                )
                 st.plotly_chart(fig_dores, use_container_width=True)
                 
             with col_icp4:
                 df_dores_rota = df_filtrado.groupby(['dor_cliente', 'rota']).size().reset_index(name='contagem')
+                df_dores_rota['total_dor'] = df_dores_rota.groupby('dor_cliente')['contagem'].transform('sum')
+                df_dores_rota['pct_dor'] = (
+                    df_dores_rota['contagem']
+                    / df_dores_rota['total_dor'].replace(0, np.nan)
+                    * 100
+                ).fillna(0.0)
                 fig_dores_rota = px.bar(
                     df_dores_rota, x='contagem', y='dor_cliente', color='rota', orientation='h',
+                    custom_data=['pct_dor', 'total_dor'],
                     title="Origem das Objeções: Motivações vs. Rotas",
                     color_discrete_sequence=['#1f77b4', '#ff7f0e', '#2ca02c'], labels=LABELS_DICT
+                )
+                fig_dores_rota.update_traces(
+                    hovertemplate="<b>Motivação: %{y}</b> — Rota: <b>%{fullData.name}</b><br>Volume: <b>%{x:,} leads</b> (%{customdata[0]:.1f}% de %{customdata[1]:,} nesta dor)<extra></extra>"
                 )
                 fig_dores_rota.update_layout(barmode='stack', xaxis_title="Volume de Leads", yaxis_title="Motivação/Dor", yaxis={'categoryorder':'total ascending'})
                 st.plotly_chart(fig_dores_rota, use_container_width=True)
@@ -1049,10 +1165,19 @@ if not df_geral.empty:
             with col_icp5:
                 df_qual_trailer = df_filtrado.groupby(['trailer', 'qualificou']).size().reset_index(name='contagem')
                 df_qual_trailer['Status'] = df_qual_trailer['qualificou'].apply(lambda x: 'Qualificado' if x else 'Reprovado')
+                df_qual_trailer['pct_trailer'] = (
+                    df_qual_trailer['contagem']
+                    / df_qual_trailer.groupby('trailer')['contagem'].transform('sum').replace(0, np.nan)
+                    * 100
+                ).fillna(0.0)
                 fig_qual_trailer = px.bar(
                     df_qual_trailer, x='trailer', y='contagem', color='Status', barmode='group',
+                    custom_data=['pct_trailer'],
                     title="Taxa de Qualificação por Equipamento",
                     color_discrete_map={'Qualificado': '#2ca02c', 'Reprovado': '#d62728'}, labels=LABELS_DICT
+                )
+                fig_qual_trailer.update_traces(
+                    hovertemplate="<b>Equipamento: %{x}</b> (%{fullData.name})<br>Volume: <b>%{y:,} leads</b> (%{customdata[0]:.1f}% do equipamento)<extra></extra>"
                 )
                 fig_qual_trailer.update_layout(xaxis_title="Equipamento", yaxis_title="Volume de Leads")
                 st.plotly_chart(fig_qual_trailer, use_container_width=True)
@@ -1060,10 +1185,19 @@ if not df_geral.empty:
             with col_icp6:
                 df_qual_emp = df_filtrado.groupby(['status_emprego', 'qualificou']).size().reset_index(name='contagem')
                 df_qual_emp['Status'] = df_qual_emp['qualificou'].apply(lambda x: 'Qualificado' if x else 'Reprovado')
+                df_qual_emp['pct_emp'] = (
+                    df_qual_emp['contagem']
+                    / df_qual_emp.groupby('status_emprego')['contagem'].transform('sum').replace(0, np.nan)
+                    * 100
+                ).fillna(0.0)
                 fig_qual_emp = px.bar(
                     df_qual_emp, x='status_emprego', y='contagem', color='Status', barmode='group',
+                    custom_data=['pct_emp'],
                     title="Taxa de Qualificação por Situação Atual",
                     color_discrete_map={'Qualificado': '#2ca02c', 'Reprovado': '#d62728'}, labels=LABELS_DICT
+                )
+                fig_qual_emp.update_traces(
+                    hovertemplate="<b>Situação: %{x}</b> (%{fullData.name})<br>Volume: <b>%{y:,} leads</b> (%{customdata[0]:.1f}% do grupo)<extra></extra>"
                 )
                 fig_qual_emp.update_layout(xaxis_title="Situação Atual", yaxis_title="Volume de Leads")
                 st.plotly_chart(fig_qual_emp, use_container_width=True)
@@ -1126,7 +1260,7 @@ if not df_geral.empty:
                     marker_color='#d62728',
                     opacity=0.75,
                     customdata=np.stack((df_hist['Faixa'], df_hist['pct_reprov']), axis=-1),
-                    hovertemplate="<b>Faixa: %{customdata[0]}</b><br>Reprovado: %{y:,} (%{customdata[1]:.1f}%)<extra></extra>"
+                    hovertemplate="<b>Faixa: %{customdata[0]}</b><br>Reprovado: <b>%{y:,} leads</b> (%{customdata[1]:.1f}%)<extra></extra>"
                 ))
                 fig_exp.add_trace(go.Bar(
                     x=df_hist['Centro'],
@@ -1136,7 +1270,7 @@ if not df_geral.empty:
                     marker_color='#2ca02c',
                     opacity=0.85,
                     customdata=np.stack((df_hist['Faixa'], df_hist['pct_qual']), axis=-1),
-                    hovertemplate="Qualificado: %{y:,} (%{customdata[1]:.1f}%)<extra></extra>"
+                    hovertemplate="Qualificado: <b>%{y:,} leads</b> (%{customdata[1]:.1f}%)<extra></extra>"
                 ))
 
                 fig_exp.update_layout(
@@ -1156,14 +1290,15 @@ if not df_geral.empty:
             with col_fin2:
                 df_regiao_exp = df_filtrado.groupby('regiao').agg(
                     mediana_expectativa=('expectativa_ganho', 'median'),
-                    media_expectativa=('expectativa_ganho', 'mean')
+                    media_expectativa=('expectativa_ganho', 'mean'),
+                    leads=('expectativa_ganho', 'count')
                 ).reset_index().sort_values('mediana_expectativa', ascending=False)
 
                 fig_regiao_exp = px.bar(
                     df_regiao_exp,
                     x='regiao',
                     y='mediana_expectativa',
-                    hover_data={'media_expectativa': ':,.2f'},
+                    custom_data=['media_expectativa', 'leads'],
                     title="Mediana e Média de Expectativa por Região",
                     color='mediana_expectativa',
                     color_continuous_scale='Viridis',
@@ -1173,7 +1308,11 @@ if not df_geral.empty:
                         'media_expectativa': 'Média ($)'
                     }
                 )
-                fig_regiao_exp.update_layout(xaxis_title="Região", yaxis_title="Expectativa Mediana ($)")
+                fig_regiao_exp.update_traces(
+                    hovertemplate="<b>Região: %{x}</b> (%{customdata[1]:,} leads)<br>Mediana: <b>$%{y:,.2f}</b><br>Média: <b>$%{customdata[0]:,.2f}</b><extra></extra>"
+                )
+                fig_regiao_exp.update_coloraxes(colorbar_title="Mediana ($)", colorbar_tickprefix="$")
+                fig_regiao_exp.update_layout(xaxis_title="Região", yaxis=dict(title="Expectativa Mediana ($)", tickprefix="$"))
                 st.plotly_chart(fig_regiao_exp, use_container_width=True)
                 
             st.markdown("---")
@@ -1183,16 +1322,20 @@ if not df_geral.empty:
                 "💡 **Como ler:** Pontos **acima** da linha tracejada branca representam motoristas cuja expectativa cabe no ganho projetado pela operação; "
                 "pontos **abaixo** indicam expectativa acima da realidade da rota."
             )
+            df_filtrado['gap_lead'] = df_filtrado['expectativa_ganho'] - df_filtrado['previsao_ganho']
             fig_scatter = px.scatter(
                 df_filtrado, x='expectativa_ganho', y='previsao_ganho', color='Status', opacity=0.35,
                 color_discrete_map={'Qualificado': '#2ca02c', 'Reprovado': '#d62728'},
-                hover_data=['nome', 'regiao', 'estado'], labels=LABELS_DICT
+                custom_data=['nome', 'estado', 'regiao', 'gap_lead'], labels=LABELS_DICT
+            )
+            fig_scatter.update_traces(
+                hovertemplate="<b>%{customdata[0]}</b> (%{customdata[1]} - %{customdata[2]})<br>Status: <b>%{fullData.name}</b><br>Expectativa: <b>$%{x:,.2f}</b><br>Previsão da Rota: <b>$%{y:,.2f}</b><br>Diferença (Exp - Prev): <b>$%{customdata[3]:+,.2f}</b><extra></extra>"
             )
             max_val = max(df_filtrado['expectativa_ganho'].max(), df_filtrado['previsao_ganho'].max())
             fig_scatter.add_shape(type='line', x0=0, y0=0, x1=max_val, y1=max_val, line=dict(color='white', dash='dash'))
             fig_scatter.update_layout(
-                xaxis_title="Expectativa de Ganho ($)",
-                yaxis_title="Previsão do Sistema ($)",
+                xaxis=dict(title="Expectativa de Ganho ($)", tickprefix="$"),
+                yaxis=dict(title="Previsão do Sistema ($)", tickprefix="$"),
                 margin=dict(t=15)
             )
             st.plotly_chart(fig_scatter, use_container_width=True)
@@ -1207,7 +1350,9 @@ if not df_geral.empty:
                     title="Dispersão de Expectativa de Ganhos por CDL", labels=LABELS_DICT
                 )
                 fig_box.update_layout(
-                    showlegend=False, xaxis_title="Anos de CDL", yaxis_title="Expectativa ($)",
+                    showlegend=False,
+                    xaxis_title="Anos de CDL",
+                    yaxis=dict(title="Expectativa ($)", tickprefix="$", hoverformat=",.2f"),
                     xaxis={'categoryorder':'array', 'categoryarray':labels_cdl}
                 )
                 st.plotly_chart(fig_box, use_container_width=True)
@@ -1218,7 +1363,11 @@ if not df_geral.empty:
                     title="Expectativa de Ganhos: Empregados vs Desempregados",
                     color_discrete_sequence=['#17becf', '#bcbd22'], labels=LABELS_DICT
                 )
-                fig_exp_emp.update_layout(showlegend=False, xaxis_title="Situação Atual", yaxis_title="Expectativa ($)")
+                fig_exp_emp.update_layout(
+                    showlegend=False,
+                    xaxis_title="Situação Atual",
+                    yaxis=dict(title="Expectativa ($)", tickprefix="$", hoverformat=",.2f")
+                )
                 st.plotly_chart(fig_exp_emp, use_container_width=True)
 
             df_filtrado['gap_temp'] = df_filtrado['expectativa_ganho'] - df_filtrado['previsao_ganho']
@@ -1252,17 +1401,20 @@ if not df_geral.empty:
                     y='previsao_ganho',
                     color='rota',
                     markers=True,
-                    hover_data={'leads': True, 'previsao_ganho': ':,.2f'},
+                    custom_data=['leads'],
                     title="Média de Ganhos vs. Dias de Folga",
                     category_orders={'rota': ['OTR', 'Regional', 'Local']},
                     color_discrete_map={'OTR': '#1f77b4', 'Regional': '#ff7f0e', 'Local': '#2ca02c'},
                     labels={**LABELS_DICT, 'leads': 'Volume de Leads'}
                 )
-                fig_esforco.update_traces(line=dict(width=3), marker=dict(size=9))
+                fig_esforco.update_traces(
+                    line=dict(width=3),
+                    marker=dict(size=9),
+                    hovertemplate="<b>%{fullData.name}</b>: <b>$%{y:,.2f}</b> (%{customdata[0]:,} leads)<extra></extra>"
+                )
                 fig_esforco.update_layout(
-                    xaxis_title="Dias de Folga (Mês)",
-                    yaxis_title="Previsão Média de Ganhos ($)",
-                    xaxis=dict(dtick=1),
+                    xaxis=dict(title="Dias de Folga (Mês)", dtick=1),
+                    yaxis=dict(title="Previsão Média de Ganhos ($)", tickprefix="$"),
                     hovermode="x unified"
                 )
                 st.plotly_chart(fig_esforco, use_container_width=True)
@@ -1273,7 +1425,11 @@ if not df_geral.empty:
                     df_filtrado, x='trailer', y='rpm', color='trailer',
                     title="Eficiência Financeira: Rate Per Mile (RPM) por Equipamento", labels=LABELS_DICT
                 )
-                fig_rpm.update_layout(showlegend=False, xaxis_title="Equipamento", yaxis_title="Rate Per Mile ($/mi)")
+                fig_rpm.update_layout(
+                    showlegend=False,
+                    xaxis_title="Equipamento",
+                    yaxis=dict(title="Rate Per Mile ($/mi)", tickprefix="$", ticksuffix="/mi", hoverformat=".2f")
+                )
                 st.plotly_chart(fig_rpm, use_container_width=True)
 
             st.markdown("---")
@@ -1281,18 +1437,27 @@ if not df_geral.empty:
             col_op3, col_op4 = st.columns(2)
 
             with col_op3:
-                df_milhas_cdl = df_filtrado.groupby('faixa_experiencia', observed=False)['milhas'].mean().reset_index()
+                df_milhas_cdl = (
+                    df_filtrado.groupby('faixa_experiencia', observed=False)
+                    .agg(milhas=('milhas', 'mean'), leads=('milhas', 'count'))
+                    .reset_index()
+                )
                 df_milhas_cdl['faixa_experiencia'] = df_milhas_cdl['faixa_experiencia'].astype(str)
                 
                 fig_line_cdl = px.line(
                     df_milhas_cdl, x='faixa_experiencia', y='milhas', markers=True,
+                    custom_data=['leads'],
                     title="Milhagem Média por Experiência (CDL)", labels=LABELS_DICT
                 )
                 fig_line_cdl.update_layout(
                     xaxis_title="Anos de CDL", yaxis_title="Média de Milhas",
                     xaxis={'categoryorder':'array', 'categoryarray':labels_cdl}
                 )
-                fig_line_cdl.update_traces(line_color='#e377c2', marker=dict(size=10))
+                fig_line_cdl.update_traces(
+                    line_color='#e377c2',
+                    marker=dict(size=10),
+                    hovertemplate="<b>Tempo de CDL: %{x}</b><br>Milhagem Média: <b>%{y:,.0f} mi/sem</b><br>Base: %{customdata[0]:,} leads<extra></extra>"
+                )
                 st.plotly_chart(fig_line_cdl, use_container_width=True)
                 
             with col_op4:
@@ -1301,7 +1466,11 @@ if not df_geral.empty:
                     title="Distribuição de Dias de Folga por Rota",
                     color_discrete_sequence=['#1f77b4', '#ff7f0e', '#2ca02c'], labels=LABELS_DICT
                 )
-                fig_folgas_rota.update_layout(showlegend=False, xaxis_title="Rota", yaxis_title="Dias de Folga (Mês)")
+                fig_folgas_rota.update_layout(
+                    showlegend=False,
+                    xaxis_title="Rota",
+                    yaxis=dict(title="Dias de Folga (Mês)", ticksuffix=" dias", hoverformat=".1f")
+                )
                 st.plotly_chart(fig_folgas_rota, use_container_width=True)
 
             stats_rpm = df_filtrado.groupby('trailer')['rpm'].mean().reset_index()
