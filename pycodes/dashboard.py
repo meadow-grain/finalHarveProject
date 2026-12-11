@@ -22,6 +22,38 @@ st_autorefresh(interval=30000, limit=None, key="atualizacao_leads")
 # Defini o título da aba e deixei o layout em modo wide para aproveitar melhor o espaço da tela
 st.set_page_config(page_title="Dashboard - Leasing", page_icon="📊", layout="wide")
 
+# Estilização embutida em azul pasteurizado (#5A86AD) para filtros, botões e abas sem criar arquivos extras
+st.markdown("""
+<style>
+    /* Tags dos filtros multiselect na barra lateral */
+    span[data-baseweb="tag"] {
+        background-color: #5A86AD !important;
+        color: #FFFFFF !important;
+    }
+
+    /* Botão primário (Consultor IA) */
+    button[data-testid="baseButton-primary"],
+    button[kind="primary"] {
+        background-color: #5A86AD !important;
+        border-color: #5A86AD !important;
+        color: #FFFFFF !important;
+    }
+    button[data-testid="baseButton-primary"]:hover,
+    button[kind="primary"]:hover {
+        background-color: #4A7396 !important;
+        border-color: #4A7396 !important;
+    }
+
+    /* Aba ativa e linha indicadora */
+    button[data-baseweb="tab"][aria-selected="true"] {
+        color: #7BA7CC !important;
+    }
+    div[data-baseweb="tab-highlight"] {
+        background-color: #5A86AD !important;
+    }
+</style>
+""", unsafe_allow_html=True)
+
 st.title("Painel de Inteligência Comercial (Live)")
 
 # Pego a string de conexão nos secrets, garanto o prefixo do psycopg e abro a ponte exigindo SSL
@@ -902,11 +934,48 @@ if not df_geral.empty:
                 
             with col_geo4:
                 df_trailer_geo = df_filtrado.groupby(['regiao', 'estado', 'trailer']).size().reset_index(name='contagem')
+                cores_equipamentos = {
+                    'Dry Van': '#5A86AD',   # Azul aço pasteurizado (harmoniza com botões e filtros)
+                    'Reefer': '#4E9A8E',    # Verde-petróleo suave (harmoniza com o mapa de conversão)
+                    'Flatbed': '#C88A55'    # Âmbar dessaturado (contraste quente sem neon)
+                }
+
                 fig_treemap = px.treemap(
-                    df_trailer_geo, path=['regiao', 'estado', 'trailer'], values='contagem',
-                    title="Proporção de Equipamentos por Região e Estado", color='trailer', labels=LABELS_DICT
+                    df_trailer_geo,
+                    path=['regiao', 'estado', 'trailer'],
+                    values='contagem',
+                    title="Proporção de Equipamentos por Região e Estado",
+                    color='trailer',
+                    color_discrete_map=cores_equipamentos,
+                    labels=LABELS_DICT
                 )
-                fig_treemap.update_layout(margin=dict(l=0, r=0, t=40, b=0))
+
+                # Troca o azul-claro padrão dos blocos pai (Região e Estado) por tons escuros graduais
+                novas_cores = []
+                for node_id, cor_atual in zip(fig_treemap.data[0].ids, fig_treemap.data[0].marker.colors):
+                    nivel = len(str(node_id).split('/'))
+                    if nivel == 1:
+                        novas_cores.append('#1B222C')  # Contêiner da Região
+                    elif nivel == 2:
+                        novas_cores.append('#26303E')  # Contêiner do Estado
+                    else:
+                        novas_cores.append(cor_atual)  # Bloco do Equipamento
+
+                fig_treemap.update_traces(
+                    marker=dict(
+                        colors=novas_cores,
+                        cornerradius=5,
+                        line=dict(width=1.5, color='#111317')
+                    ),
+                    textfont=dict(color='#F0F2F6', size=13),
+                    textinfo="label+percent parent",
+                    hovertemplate="<b>%{label}</b><br>Volume: %{value:,} leads<br>Participação no bloco: %{percentParent:.1%}<extra></extra>"
+                )
+                fig_treemap.update_layout(
+                    margin=dict(l=0, r=0, t=40, b=0),
+                    paper_bgcolor='rgba(0,0,0,0)',
+                    plot_bgcolor='rgba(0,0,0,0)'
+                )
                 st.plotly_chart(fig_treemap, use_container_width=True)
 
             df_reg_stats = df_filtrado.groupby('regiao').agg(total=('qualificou', 'count'), qual=('qualificou', 'sum')).reset_index()
