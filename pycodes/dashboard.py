@@ -42,7 +42,7 @@ MAPEAMENTO_REGIOES = {
     "AL": "Southeast", "FL": "Southeast", "GA": "Southeast", "KY": "Southeast", "MS": "Southeast", "NC": "Southeast", "SC": "Southeast", "TN": "Southeast", "VA": "Southeast", "WV": "Southeast", "AR": "Southeast", "LA": "Southeast"
 }
 
-# Aqui eu centralizo a camada de Transformação (ETL), limpando sujeiras do banco antes de alimentar os filtros e gráficos
+# Desafio 3: Auditoria de Qualidade de Dados do Pipeline ETL
 def executar_pipeline_etl(df_raw):
     auditoria = {
         "brutos": len(df_raw),
@@ -283,7 +283,7 @@ Estruture sua resposta exatamente nestes 3 blocos curtos e objetivos (use bullet
 Regras obrigatórias:
 - Baseie-se exclusivamente nos números e filtros fornecidos acima.
 - Não utilize termos como "outbound" ou "cold calling"; utilize vocabulário de qualificação de leads, parceria de leasing, conversão de funil e gestão de CRM.
-- Seja direto, sem introduções genéricas, em português do Brasil.
+- Seja direto, sem introduções genéricas, em português do Brasil. Use uma linguagem simples como se fosse para um executivo.
 """
     resposta = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -433,6 +433,7 @@ def treinar_modelos_ml(df_treino):
 
     preprocessor_clf = ColumnTransformer(
         transformers=[
+            # Desafio 5: Dummies para variáveis categóricas e padronização para variáveis numéricas
             ('cat', OneHotEncoder(handle_unknown='ignore'), features_cat),
             ('num', StandardScaler(), features_num_clf)
         ]
@@ -484,6 +485,7 @@ def treinar_modelos_ml(df_treino):
 
     preprocessor_reg = ColumnTransformer(
         transformers=[
+            # Desafio 5: Dummies para variáveis categóricas e padronização para variáveis numéricas
             ('cat', OneHotEncoder(handle_unknown='ignore'), features_cat),
             ('num', StandardScaler(), features_num_reg)
         ]
@@ -814,6 +816,7 @@ if not df_geral.empty:
             
             col_graf1, col_graf2 = st.columns(2)
             
+            # Desafio 2: Captação ao longo dos meses filtrável.
             with col_graf1:
                 df_evolucao = df_filtrado.groupby('data_criacao').size().reset_index(name='leads')
                 fig_evolucao = px.area(df_evolucao, x='data_criacao', y='leads', title="Evolução da Captação", markers=True, labels=LABELS_DICT)
@@ -1013,7 +1016,7 @@ if not df_geral.empty:
         with tab4:
             df_filtrado['Status'] = df_filtrado['qualificou'].apply(lambda x: 'Qualificado' if x else 'Reprovado')
             col_fin1, col_fin2 = st.columns(2)
-            
+            # Desafio 1: Criação de um histograma.
             with col_fin1:
                 exp_min, exp_max = df_filtrado['expectativa_ganho'].min(), df_filtrado['expectativa_ganho'].max()
                 passo = 100 if (exp_max - exp_min) <= 1500 else 500
@@ -1249,7 +1252,7 @@ if not df_geral.empty:
 else:
     st.warning("Nenhum dado encontrado na base de dados para construir o painel.")
 
-# Bloco visual no rodapé da página (abaixo do Consultor IA) para auditoria do saneamento da base
+# Desafio 3: Auditoria de Qualidade de Dados do Pipeline ETL
 st.write("")
 with st.expander("🛠️ Auditoria de Qualidade de Dados (Pipeline ETL Ativo)", expanded=False):
     e1, e2, e3, e4, e5 = st.columns(5)
