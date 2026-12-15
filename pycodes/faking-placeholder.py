@@ -8,6 +8,11 @@ import numpy as np
 import pandas as pd
 from faker import Faker
 from sqlalchemy import create_engine
+from business_rules import (
+    calcular_mes_evolucao,
+    calcular_previsao_ganho,
+    qualificar_lead,
+)
 
 # ==============================================================================
 # CONFIGURAÇÃO DE CONEXÃO COM O BANCO DE DADOS
@@ -53,14 +58,6 @@ DORES = [
     "Outros"
 ]
 PESOS_DORES = [0.42, 0.22, 0.16, 0.12, 0.08]
-
-
-def calcular_previsao_ganho(milhas: int, trailer: str, rota: str, folgas: int) -> float:
-    """Replica a regra financeira da operação para manter consistência com o painel."""
-    mult_t = 0.83 if trailer == "Dry Van" else (1.30 if trailer == "Flatbed" else 1.10)
-    mult_r = 1.20 if rota == "OTR" else (0.90 if rota == "Regional" else 0.65)
-    valor = (milhas * mult_t * mult_r) * (1 - (folgas * 0.05))
-    return round(max(valor, 250.0), 2)
 
 
 def gerar_lote_leads(quantidade: int, dias_retroativos: int = 150) -> pd.DataFrame:
@@ -113,39 +110,25 @@ def gerar_lote_leads(quantidade: int, dias_retroativos: int = 150) -> pd.DataFra
             2
         )
 
-        # Regra probabilística de qualificação (permite que os modelos de ML encontrem padrões reais)
-        if anos_cdl < 1 or anos_cdl > 30:
-            qualificou = 0
-        else:
-            score = 0.15
-            razao_fin = expectativa_ganho / max(previsao_ganho, 1.0)
-
-            if razao_fin <= 0.95:
-                score += 0.48
-            elif razao_fin <= 1.05:
-                score += 0.30
-            elif razao_fin <= 1.15:
-                score += 0.08
-            else:
-                score -= 0.25
-
-            if empregado == 1:
-                score += 0.10
-            if 2 <= anos_cdl <= 25:
-                score += 0.08
-            if trailer in ("Flatbed", "Reefer"):
-                score += 0.05
-
-            prob_final = float(np.clip(score, 0.03, 0.94))
-            qualificou = 1 if random.random() < prob_final else 0
-
         # Distribui a data de criação ao longo da janela definida (com leve crescimento recente)
         if dias_retroativos > 0:
             peso_tempo = random.random() ** 0.85
             delta_segundos = int(peso_tempo * dias_retroativos * 86400)
             criado_em = agora - datetime.timedelta(seconds=delta_segundos)
+            mes_evolucao = calcular_mes_evolucao(delta_segundos / 86400)
         else:
             criado_em = agora
+            mes_evolucao = 12.0
+
+        qualificou = int(qualificar_lead(
+            anos_cdl=anos_cdl,
+            estado=estado,
+            empregado=empregado,
+            expectativa_ganho=expectativa_ganho,
+            previsao_ganho=previsao_ganho,
+            mes_evolucao=mes_evolucao,
+            sorteio=random.random(),
+        ))
 
         # Injeta ruídos controlados (~4%) para exercitar o pipeline ETL do dashboard
         if INJETAR_RUIDO_ETL and random.random() < 0.04:

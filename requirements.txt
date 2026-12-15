@@ -1,6 +1,7 @@
 streamlit
 pandas
 numpy
+faker
 sqlalchemy
 psycopg[binary]
 streamlit-autorefresh
