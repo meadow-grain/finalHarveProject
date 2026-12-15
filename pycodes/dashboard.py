@@ -7,14 +7,20 @@ import plotly.express as px
 import plotly.graph_objects as go
 import datetime
 from google import genai
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
 from sklearn.linear_model import LinearRegression
 from sklearn.utils.class_weight import compute_sample_weight
-from sklearn.metrics import accuracy_score, precision_score, recall_score, r2_score, mean_absolute_error
+from sklearn.metrics import r2_score, mean_absolute_error
+from business_rules import (
+    MAPEAMENTO_REGIOES as REGRAS_MAPEAMENTO_REGIOES,
+    calcular_mes_evolucao,
+    calcular_previsao_ganho,
+    calcular_probabilidade_qualificacao,
+)
+from model_validation import dividir_temporalmente, avaliar_probabilidades, selecionar_limiar_f1
 
 # Aqui eu configuro o painel para se atualizar sozinho a cada 30 segundos, mantendo os dados sempre vivos
 st_autorefresh(interval=30000, limit=None, key="atualizacao_leads") 
@@ -92,22 +98,28 @@ st.markdown("""
 st.title("Painel de Inteligência Comercial (Live)")
 
 # Pego a string de conexão nos secrets, garanto o prefixo do psycopg e abro a ponte exigindo SSL
-STRING_CONEXAO = st.secrets["DB_URI"]
+try:
+    STRING_CONEXAO = (st.secrets.get("DB_URI") or "").strip()
+except Exception:
+    STRING_CONEXAO = ""
+
+if not STRING_CONEXAO:
+    st.error("Configure DB_URI nos Secrets do Streamlit para carregar os leads.")
+    st.stop()
+
 if STRING_CONEXAO.startswith("postgres://"):
     STRING_CONEXAO = STRING_CONEXAO.replace("postgres://", "postgresql+psycopg://", 1)
 elif STRING_CONEXAO.startswith("postgresql://"):
     STRING_CONEXAO = STRING_CONEXAO.replace("postgresql://", "postgresql+psycopg://", 1)
 
-engine = create_engine(STRING_CONEXAO, connect_args={"sslmode": "require"})
+try:
+    engine = create_engine(STRING_CONEXAO, connect_args={"sslmode": "require"})
+except Exception:
+    st.error("Não foi possível preparar a conexão. Confira o formato de DB_URI nos Secrets.")
+    st.stop()
 
 # Montei esse dicionário para agrupar as siglas dos estados americanos nas suas regiões geográficas
-MAPEAMENTO_REGIOES = {
-    "CA": "West", "OR": "West", "WA": "West", "AK": "West", "HI": "West", "NV": "West", "ID": "West", "UT": "West", "MT": "West", "WY": "West", "CO": "West",
-    "AZ": "Southwest", "NM": "Southwest", "TX": "Southwest", "OK": "Southwest",
-    "IL": "Midwest", "IN": "Midwest", "MI": "Midwest", "OH": "Midwest", "WI": "Midwest", "IA": "Midwest", "KS": "Midwest", "MN": "Midwest", "MO": "Midwest", "NE": "Midwest", "ND": "Midwest", "SD": "Midwest",
-    "CT": "Northeast", "ME": "Northeast", "MA": "Northeast", "NH": "Northeast", "NJ": "Northeast", "NY": "Northeast", "PA": "Northeast", "RI": "Northeast", "VT": "Northeast", "DE": "Northeast", "MD": "Northeast",
-    "AL": "Southeast", "FL": "Southeast", "GA": "Southeast", "KY": "Southeast", "MS": "Southeast", "NC": "Southeast", "SC": "Southeast", "TN": "Southeast", "VA": "Southeast", "WV": "Southeast", "AR": "Southeast", "LA": "Southeast"
-}
+MAPEAMENTO_REGIOES = REGRAS_MAPEAMENTO_REGIOES
 
 # Desafio 3: Auditoria de Qualidade de Dados do Pipeline ETL
 def executar_pipeline_etl(df_raw):
@@ -178,26 +190,68 @@ def executar_pipeline_etl(df_raw):
     df['expectativa_ganho'] = np.where(mask_outlier_sal, mediana_exp_rota.fillna(2000.0), df['expectativa_ganho']).round(2)
 
     # 5. Recálculo da previsão de ganho após a limpeza para garantir consistência financeira
-    mult_t = np.where(df['trailer'] == 'Dry Van', 0.83, np.where(df['trailer'] == 'Flatbed', 1.30, 1.10))
-    mult_r = np.where(df['rota'] == 'OTR', 1.20, np.where(df['rota'] == 'Regional', 0.90, 0.65))
-    df['previsao_ganho'] = ((df['milhas'] * mult_t * mult_r) * (1 - (df['folgas'] * 0.05)) * 1.20).round(2)
+    df['previsao_ganho'] = [
+        calcular_previsao_ganho(milhas, trailer, rota, folgas)
+        for milhas, trailer, rota, folgas in df[
+            ['milhas', 'trailer', 'rota', 'folgas']
+        ].itertuples(index=False, name=None)
+    ]
+
+    datas_utc = pd.to_datetime(df['criado_em'], errors='coerce', utc=True)
+    referencia_temporal = datas_utc.max()
+    dias_atras = (referencia_temporal - datas_utc).dt.total_seconds() / 86400
+    meses_evolucao = [
+        calcular_mes_evolucao(dias) if pd.notna(dias) else 12.0
+        for dias in dias_atras
+    ]
+    df['probabilidade_regra'] = [
+        calcular_probabilidade_qualificacao(
+            anos_cdl=anos_cdl,
+            estado=estado,
+            empregado=empregado,
+            expectativa_ganho=expectativa,
+            previsao_ganho=previsao,
+            mes_evolucao=mes,
+        )
+        for (anos_cdl, estado, empregado, expectativa, previsao), mes in zip(
+            df[
+                ['anos_cdl', 'estado', 'empregado', 'expectativa_ganho', 'previsao_ganho']
+            ].itertuples(index=False, name=None),
+            meses_evolucao,
+        )
+    ]
 
     return df, auditoria
 
-# Extraio os dados brutos do PostgreSQL (Camada Bronze) e aplico o pipeline de ETL (Camada Silver)
-try:
+@st.cache_data(ttl=25, show_spinner="Carregando e preparando os leads...")
+def carregar_dados_dashboard():
+    """Carrega somente campos usados pelo painel e guarda o resultado por 25 segundos."""
+    colunas_dashboard = """
+        nome, estado, anos_cdl, trailer, rota, dor_cliente, milhas, folgas,
+        empregado, expectativa_ganho, previsao_ganho, qualificou, criado_em
+    """
     with engine.connect() as conexao:
-        df_bruto = pd.read_sql("SELECT * FROM leads", conexao)
-except Exception as e:
-    st.error(f"Erro ao ligar à base de dados: {e}")
+        df_bruto = pd.read_sql(f"SELECT {colunas_dashboard} FROM leads", conexao)
+
+    df_limpo, auditoria = executar_pipeline_etl(df_bruto)
+    return df_limpo, auditoria, datetime.datetime.now().astimezone()
+
+
+# Extraio os dados e aplico o ETL uma vez por janela de cache; interações com filtros reutilizam o resultado
+try:
+    df_limpo_total, log_etl, dados_atualizados_em = carregar_dados_dashboard()
+except Exception:
+    st.error("Não foi possível carregar e preparar os leads. Confira DB_URI, a tabela leads e os dados retornados.")
     st.stop()
 
-if df_bruto.empty:
+if df_limpo_total.empty:
     st.warning("Nenhum dado encontrado na base de dados. Ligue o robô gerador primeiro.")
     st.stop()
 
-# Rodo o ETL antes de montar os filtros para que os menus não exibam estados, rotas ou equipamentos sujos
-df_limpo_total, log_etl = executar_pipeline_etl(df_bruto)
+st.caption(
+    f"Dados carregados em {dados_atualizados_em.strftime('%d/%m/%Y %H:%M:%S %Z')} · "
+    "atualização automática a cada 30 segundos."
+)
 
 df_limpo_total['criado_em'] = pd.to_datetime(df_limpo_total['criado_em'])
 df_limpo_total['data_criacao'] = df_limpo_total['criado_em'].dt.date
@@ -303,6 +357,11 @@ faixa_cdl_selecionada = st.sidebar.slider("Anos de CDL", 0, max_cdl, (0, max_cdl
 filtro_qualificacao = st.sidebar.radio("Status de Qualificação", ["Todos", "Apenas Qualificados", "Apenas Desqualificados"], key="filtro_qual")
 
 st.sidebar.markdown("---")
+st.sidebar.button(
+    "↻ Atualizar dados agora",
+    use_container_width=True,
+    on_click=carregar_dados_dashboard.clear,
+)
 st.sidebar.button("🔄 Resetar Filtros", use_container_width=True, on_click=reset_filtros)
 
 # Monto um resumo textual dos filtros atuais para a IA saber exatamente qual recorte o usuário está analisando
@@ -386,8 +445,10 @@ def _desenhar_bloco_ia(chave_aba, titulo_aba, resumo_dados, filtros_texto):
                     resultado_ia = gerar_insight_gemini(titulo_aba, resumo_dados, filtros_texto)
                     st.session_state[chave_texto] = resultado_ia
                     st.session_state[chave_assinatura] = assinatura_atual
-                except Exception as e:
-                    st.error(f"Não foi possível gerar o insight agora: {e}")
+                except ValueError as erro:
+                    st.error(str(erro))
+                except Exception:
+                    st.error("Não foi possível gerar o insight. Confira GEMINI_API_KEY e a conexão com o serviço.")
 
         if chave_texto in st.session_state:
             if st.session_state.get(chave_assinatura) != assinatura_atual:
@@ -487,17 +548,31 @@ def treinar_modelos_ml(df_treino):
     ]
     
     # Limpo possíveis valores nulos e garanto que as flags estejam como inteiros antes de treinar
-    df_clean = df_clean.dropna(subset=features_cat + features_num_clf + ['qualificou'])
+    df_clean = df_clean.dropna(
+        subset=features_cat + features_num_clf + ['qualificou', 'criado_em', 'probabilidade_regra']
+    )
     df_clean['empregado'] = df_clean['empregado'].astype(int)
     df_clean['qualificou'] = df_clean['qualificou'].astype(int)
+    df_clean['criado_em'] = pd.to_datetime(df_clean['criado_em'], errors='coerce', utc=True)
+    df_clean = df_clean.dropna(subset=['criado_em'])
 
-    X_clf = df_clean[features_cat + features_num_clf]
-    y_clf = df_clean['qualificou']
+    # Separo períodos cronológicos para evitar que leads futuros influenciem o teste
+    divisoes = dividir_temporalmente(df_clean)
+    treino = divisoes['treino']
+    validacao = divisoes['validacao']
+    teste = divisoes['teste']
 
-    # Separo 80% da base para treino e deixo 20% guardados para testar se o modelo realmente aprendeu
-    X_train_c, X_test_c, y_train_c, y_test_c = train_test_split(
-        X_clf, y_clf, test_size=0.2, random_state=42, stratify=y_clf
-    )
+    y_train_c = treino['qualificou']
+    y_validacao_c = validacao['qualificou']
+    y_test_c = teste['qualificou']
+    if y_train_c.nunique() < 2:
+        raise ValueError("O período de treino precisa conter qualificados e desqualificados.")
+    if y_validacao_c.nunique() < 2:
+        raise ValueError("O período de validação precisa conter as duas classes para calibrar o limiar.")
+
+    X_train_c = treino[features_cat + features_num_clf]
+    X_validacao_c = validacao[features_cat + features_num_clf]
+    X_test_c = teste[features_cat + features_num_clf]
 
     preprocessor_clf = ColumnTransformer(
         transformers=[
@@ -507,7 +582,7 @@ def treinar_modelos_ml(df_treino):
         ]
     )
 
-    # Uso GradientBoostingClassifier com sample_weight balanceado para capturar regras não lineares e elevar o Recall
+    # Uso GradientBoostingClassifier com pesos balanceados para capturar regras não lineares
     sample_weights_c = compute_sample_weight(class_weight='balanced', y=y_train_c)
 
     pipeline_clf = Pipeline(steps=[
@@ -524,17 +599,71 @@ def treinar_modelos_ml(df_treino):
 
     pipeline_clf.fit(X_train_c, y_train_c, classifier__sample_weight=sample_weights_c)
 
-    # Limiar calibrado em 0.42 para maximizar a captura de motoristas qualificáveis (Recall)
-    limiar_qualificacao = 0.42
-    probs_c = pipeline_clf.predict_proba(X_test_c)[:, 1]
-    y_pred_c = (probs_c >= limiar_qualificacao).astype(int)
+    # Escolho o limiar na validação: F1 equilibra precisão e recall; precisão desempata
+    probabilidades_validacao = pipeline_clf.predict_proba(X_validacao_c)[:, 1]
+    limiar_qualificacao, metricas_validacao = selecionar_limiar_f1(
+        y_validacao_c,
+        probabilidades_validacao,
+    )
 
+    treino_validacao = pd.concat([treino, validacao], ignore_index=True)
+    X_treino_validacao_c = treino_validacao[features_cat + features_num_clf]
+    y_treino_validacao_c = treino_validacao['qualificou']
+    pesos_treino_validacao = compute_sample_weight(class_weight='balanced', y=y_treino_validacao_c)
+    pipeline_clf.fit(
+        X_treino_validacao_c,
+        y_treino_validacao_c,
+        classifier__sample_weight=pesos_treino_validacao,
+    )
+
+    probabilidades_teste = pipeline_clf.predict_proba(X_test_c)[:, 1]
+    metricas_clf = avaliar_probabilidades(y_test_c, probabilidades_teste, limiar_qualificacao)
     metricas_clf = {
-        'acuracia': accuracy_score(y_test_c, y_pred_c) * 100,
-        'precisao': precision_score(y_test_c, y_pred_c, zero_division=0) * 100,
-        'recall': recall_score(y_test_c, y_pred_c, zero_division=0) * 100,
-        'limiar': limiar_qualificacao
+        chave: float(valor) * 100 if isinstance(valor, (int, float, np.number)) else valor
+        for chave, valor in metricas_clf.items()
     }
+    metricas_clf['limiar'] = limiar_qualificacao
+    metricas_clf['f1_validacao'] = metricas_validacao['f1'] * 100
+
+    limiar_regra, _ = selecionar_limiar_f1(
+        y_validacao_c,
+        validacao['probabilidade_regra'],
+    )
+    metricas_regra = avaliar_probabilidades(
+        y_test_c,
+        teste['probabilidade_regra'],
+        limiar_regra,
+    )
+    metricas_regra = {
+        chave: float(valor) * 100 if isinstance(valor, (int, float, np.number)) else valor
+        for chave, valor in metricas_regra.items()
+    }
+    metricas_regra['limiar'] = limiar_regra
+
+    linhas_separacao = []
+    for nome_conjunto, dados_conjunto in (
+        ('Treino', treino),
+        ('Validação', validacao),
+        ('Teste', teste),
+    ):
+        linhas_separacao.append({
+            'Conjunto': nome_conjunto,
+            'Início': dados_conjunto['criado_em'].min(),
+            'Fim': dados_conjunto['criado_em'].max(),
+            'Leads': len(dados_conjunto),
+            'Qualificados': int(dados_conjunto['qualificou'].sum()),
+        })
+    df_separacao = pd.DataFrame(linhas_separacao)
+
+    # Seleciono features para a matriz usando somente o conjunto de treino.
+    df_features_corr = pd.get_dummies(X_train_c, columns=features_cat).astype(float)
+    correlacao_resultado = df_features_corr.corrwith(y_train_c).dropna()
+    features_corr = correlacao_resultado.abs().sort_values(ascending=False).head(12).index.tolist()
+    if not features_corr:
+        features_corr = df_features_corr.var().sort_values(ascending=False).head(12).index.tolist()
+    df_corr = df_features_corr[features_corr].corr().fillna(0)
+    df_corr.index = [traduzir_fator_decisao(feature) for feature in df_corr.index]
+    df_corr.columns = [traduzir_fator_decisao(feature) for feature in df_corr.columns]
 
     # Extraio o peso de cada variável já traduzido para mostrar os fatores que mais pesam na aprovação
     ohe_features = pipeline_clf.named_steps['preprocessor'].named_transformers_['cat'].get_feature_names_out(features_cat)
@@ -544,12 +673,10 @@ def treinar_modelos_ml(df_treino):
 
     # Para prever a expectativa salarial, incluo estado e interações operacionais para aumentar o poder explicativo (R²)
     features_num_reg = ['anos_cdl', 'cdl_elegivel', 'folgas', 'milhas', 'milhas_dia_ativo', 'previsao_ganho', 'rpm_previsto', 'empregado']
-    X_reg = df_clean[features_cat + features_num_reg]
-    y_reg = df_clean['expectativa_ganho']
-
-    X_train_r, X_test_r, y_train_r, y_test_r = train_test_split(
-        X_reg, y_reg, test_size=0.2, random_state=42
-    )
+    X_test_r = teste[features_cat + features_num_reg]
+    y_test_r = teste['expectativa_ganho']
+    X_train_validacao_r = treino_validacao[features_cat + features_num_reg]
+    y_train_validacao_r = treino_validacao['expectativa_ganho']
 
     preprocessor_reg = ColumnTransformer(
         transformers=[
@@ -572,7 +699,7 @@ def treinar_modelos_ml(df_treino):
         ))
     ])
 
-    pipeline_reg.fit(X_train_r, y_train_r)
+    pipeline_reg.fit(X_train_validacao_r, y_train_validacao_r)
     y_pred_r = pipeline_reg.predict(X_test_r)
 
     metricas_reg = {
@@ -580,55 +707,241 @@ def treinar_modelos_ml(df_treino):
         'mae': mean_absolute_error(y_test_r, y_pred_r)
     }
 
-    return pipeline_clf, metricas_clf, df_imp, pipeline_reg, metricas_reg
+    return (
+        pipeline_clf,
+        metricas_clf,
+        df_imp,
+        pipeline_reg,
+        metricas_reg,
+        df_corr,
+        df_separacao,
+        metricas_regra,
+    )
 
 # Isolei essa aba com @st.fragment para que mexer nos controles do simulador não recarregue o painel inteiro
 @st.fragment
 def renderizar_aba_ml(df_dados, filtros_texto):
     st.markdown("### Inteligência Preditiva & Priorização de Leads")
-    st.write("Modelos preditivos treinados sobre o histórico higienizado da operação para estimar a chance de aprovação de cada motorista, a faixa salarial esperada e a tendência futura de fechamentos.")
+    st.write("A classificação de qualificação é o foco desta análise. A estimativa salarial e a tendência mensal aparecem como análises complementares.")
+    st.caption("Os rótulos são sintéticos; estas métricas medem a recuperação dos padrões simulados, não o desempenho em leads reais.")
 
     # Garanto um volume mínimo de dados e pelo menos duas classes diferentes antes de rodar o treino
     if len(df_dados) < 50 or df_dados['qualificou'].nunique() < 2:
         st.warning("Volume de dados insuficiente ou apenas uma classe presente nos filtros atuais para treinar os modelos (mínimo de 50 leads com aprovados e reprovados).")
         return
 
-    with st.spinner("Calibrando modelos preditivos com o histórico da operação..."):
-        clf_model, metricas_clf, df_imp, reg_model, metricas_reg = treinar_modelos_ml(df_dados)
+    try:
+        with st.spinner("Treinando e avaliando os modelos em períodos separados..."):
+            (
+                clf_model,
+                metricas_clf,
+                df_imp,
+                reg_model,
+                metricas_reg,
+                df_corr,
+                df_separacao,
+                metricas_regra,
+            ) = treinar_modelos_ml(df_dados)
+    except ValueError as erro:
+        st.warning(f"Não foi possível montar uma avaliação temporal válida: {erro}")
+        return
 
-    # Exibo as métricas traduzidas para impacto operacional e financeiro
-    st.markdown("#### Confiabilidade das Previsões (Validado em 20% da Base)")
+    # Exibo métricas do período final, que não participou do treino nem da escolha do limiar
+    st.markdown("#### Avaliação da Qualificação (Teste Temporal Final)")
+    st.caption("Treino: 70% mais antigo · validação: 15% seguinte para escolher o limiar · teste: 15% mais recente.")
+    valor_ap = (
+        f"{metricas_clf['average_precision']:.1f}%"
+        if metricas_clf['average_precision'] is not None else "N/D"
+    )
     m1, m2, m3, m4, m5 = st.columns(5)
     with m1:
         st.metric(
-            "Taxa de Acerto Geral",
+            "Acurácia",
             f"{metricas_clf['acuracia']:.1f}%",
-            help="Percentual total de decisões corretas do sistema ao classificar leads entre aprovados e reprovados."
+            help="Percentual de classificações corretas no período de teste mais recente."
         )
     with m2:
         st.metric(
-            "Assertividade nos Aprovados",
+            "Precisão",
             f"{metricas_clf['precisao']:.1f}%",
-            help="Quando o modelo indica que um motorista vai qualificar, qual o percentual de vezes em que ele realmente fecha."
+            help="Entre os leads previstos como qualificados, quantos foram qualificados no conjunto de teste."
         )
     with m3:
         st.metric(
-            "Captura de Bons Leads (Recall)",
+            "Recall",
             f"{metricas_clf['recall']:.1f}%",
-            help="Percentual de todos os motoristas realmente qualificáveis que o sistema consegue identificar sem deixar escapar."
+            help="Entre os leads qualificados no teste, quantos o modelo identificou."
         )
     with m4:
         st.metric(
-            "Aderência Salarial",
-            f"{metricas_reg['r2']*100:.0f}%",
-            help="Grau de explicação do comportamento salarial com base no perfil operacional (R²)."
+            "F1",
+            f"{metricas_clf['f1']:.1f}%",
+            help="Média harmônica de precisão e recall; ambos contribuem igualmente."
         )
     with m5:
         st.metric(
-            "Margem de Erro Salarial",
-            f"± ${metricas_reg['mae']:,.2f}",
-            help="Variação média (para mais ou para menos) entre o salário estimado pelo sistema e o valor pedido pelo motorista."
+            "Área Precisão-Recall",
+            valor_ap,
+            help="Average precision resume a curva precisão-recall no conjunto de teste."
         )
+
+    st.caption(
+        f"Limiar escolhido na validação: {metricas_clf['limiar']:.2f}. "
+        "O F1 orienta a escolha; a precisão desempata limiares com F1 igual."
+    )
+
+    # Desafio 6: Correlação das features e visualização da separação entre treino, validação e teste.
+    st.markdown("#### Desafio 6 — Correlação das Features e Separação dos Dados")
+    col_split, col_corr = st.columns(2)
+    with col_split:
+        fig_split = go.Figure()
+        cores_split = {"Treino": "#1f77b4", "Validação": "#ff7f0e", "Teste": "#d62728"}
+        for _, linha in df_separacao.iterrows():
+            nome_conjunto = linha['Conjunto']
+            fig_split.add_trace(go.Scatter(
+                x=[linha['Início'], linha['Fim']],
+                y=[nome_conjunto, nome_conjunto],
+                mode="lines+markers",
+                line=dict(color=cores_split[nome_conjunto], width=16),
+                marker=dict(color=cores_split[nome_conjunto], size=8),
+                name=nome_conjunto,
+                hovertemplate=(
+                    f"{nome_conjunto}<br>Data: %{{x|%d/%m/%Y}}<br>"
+                    f"Leads: {int(linha['Leads']):,}<br>"
+                    f"Qualificados: {int(linha['Qualificados']):,}<extra></extra>"
+                ),
+            ))
+        fig_split.update_layout(
+            title="Divisão cronológica do conjunto de dados",
+            xaxis_title="Data de captação",
+            yaxis=dict(categoryorder="array", categoryarray=["Treino", "Validação", "Teste"]),
+            height=360,
+            showlegend=False,
+            margin=dict(l=15, r=15, t=55, b=40),
+        )
+        st.plotly_chart(fig_split, use_container_width=True)
+        st.dataframe(df_separacao, hide_index=True, use_container_width=True)
+
+    with col_corr:
+        fig_corr = go.Figure(go.Heatmap(
+            z=df_corr.to_numpy(),
+            x=df_corr.columns.tolist(),
+            y=df_corr.index.tolist(),
+            colorscale="RdBu",
+            zmin=-1,
+            zmax=1,
+            colorbar=dict(title="Pearson r"),
+            hovertemplate="%{y}<br>%{x}<br>Correlação: %{z:.2f}<extra></extra>",
+        ))
+        fig_corr.update_layout(
+            title=f"Correlação entre as {len(df_corr)} features mais ligadas à qualificação",
+            height=460,
+            margin=dict(l=15, r=15, t=55, b=110),
+        )
+        fig_corr.update_xaxes(tickangle=-45)
+        st.plotly_chart(fig_corr, use_container_width=True)
+        st.caption("As features foram selecionadas e correlacionadas usando apenas o conjunto de treino.")
+
+    st.markdown("#### Modelo versus regra comercial existente")
+    df_comparativo = pd.DataFrame([
+        {
+            "Referência": "Modelo de ML",
+            "Limiar": metricas_clf['limiar'],
+            "Precisão no teste": metricas_clf['precisao'],
+            "Recall no teste": metricas_clf['recall'],
+            "F1 no teste": metricas_clf['f1'],
+        },
+        {
+            "Referência": "Regra comercial",
+            "Limiar": metricas_regra['limiar'],
+            "Precisão no teste": metricas_regra['precisao'],
+            "Recall no teste": metricas_regra['recall'],
+            "F1 no teste": metricas_regra['f1'],
+        },
+    ])
+    st.dataframe(
+        df_comparativo.style.format({
+            "Limiar": "{:.2f}",
+            "Precisão no teste": "{:.1f}%",
+            "Recall no teste": "{:.1f}%",
+            "F1 no teste": "{:.1f}%",
+        }),
+        hide_index=True,
+        use_container_width=True,
+    )
+    st.caption("O limiar da regra é ajustado apenas para a comparação offline e não altera a qualificação nem a geração dos dados.")
+
+    matriz = metricas_clf['matriz_confusao']
+    with st.expander("Curva precisão-recall e matriz de confusão no teste", expanded=False):
+        col_curva, col_matriz = st.columns(2)
+        with col_curva:
+            fig_pr = go.Figure()
+            for nome_modelo, metricas_modelo, cor in (
+                ("Classificador", metricas_clf, "#1f77b4"),
+                ("Regra comercial", metricas_regra, "#ff7f0e"),
+            ):
+                if metricas_modelo['curva_precision'] is not None:
+                    fig_pr.add_trace(go.Scatter(
+                        x=metricas_modelo['curva_recall'],
+                        y=metricas_modelo['curva_precision'],
+                        mode="lines",
+                        line=dict(color=cor, shape="hv"),
+                        name=f"{nome_modelo} (AP {metricas_modelo['average_precision']:.1f}%)",
+                    ))
+            total_teste = int(df_separacao.iloc[2]['Leads'])
+            prevalencia_teste = (
+                int(df_separacao.iloc[2]['Qualificados']) / total_teste
+                if total_teste else 0
+            )
+            fig_pr.add_hline(
+                y=prevalencia_teste,
+                line_dash="dash",
+                line_color="gray",
+                annotation_text="Prevalência no teste",
+            )
+            fig_pr.update_layout(
+                title="Trade-off entre precisão e recall",
+                xaxis_title="Recall",
+                yaxis_title="Precisão",
+                xaxis=dict(range=[0, 1]),
+                yaxis=dict(range=[0, 1]),
+                height=360,
+                margin=dict(l=15, r=15, t=55, b=45),
+            )
+            if metricas_clf['curva_precision'] is None:
+                st.info("A curva precisão-recall requer as duas classes no teste.")
+            else:
+                st.plotly_chart(fig_pr, use_container_width=True)
+
+        with col_matriz:
+            fig_matriz = go.Figure(go.Heatmap(
+                z=matriz,
+                x=["Previsto: não qualifica", "Previsto: qualifica"],
+                y=["Real: não qualifica", "Real: qualifica"],
+                colorscale="Blues",
+                showscale=False,
+                hovertemplate="%{y}<br>%{x}<br>Leads: %{z}<extra></extra>",
+            ))
+            for indice_linha, linha_matriz in enumerate(matriz):
+                for indice_coluna, quantidade in enumerate(linha_matriz):
+                    fig_matriz.add_annotation(
+                        x=["Previsto: não qualifica", "Previsto: qualifica"][indice_coluna],
+                        y=["Real: não qualifica", "Real: qualifica"][indice_linha],
+                        text=str(quantidade),
+                        showarrow=False,
+                        font=dict(color="black", size=15),
+                    )
+            fig_matriz.update_layout(
+                title="Matriz de confusão",
+                height=360,
+                margin=dict(l=15, r=15, t=55, b=75),
+            )
+            st.plotly_chart(fig_matriz, use_container_width=True)
+
+    with st.expander("Modelo secundário: estimativa salarial", expanded=False):
+        reg1, reg2 = st.columns(2)
+        reg1.metric("R² no teste temporal", f"{metricas_reg['r2'] * 100:.1f}%")
+        reg2.metric("Erro absoluto médio", f"${metricas_reg['mae']:,.2f}")
 
     st.markdown("---")
     st.markdown("#### Simulador de Pré-Qualificação de Lead")
@@ -651,9 +964,15 @@ def renderizar_aba_ml(df_dados, filtros_texto):
     # Calculo as mesmas métricas derivadas do treino para o perfil que acabou de ser simulado na tela
     emp_bin = 1 if sim_empregado == "Empregado" else 0
     sim_regiao = MAPEAMENTO_REGIOES.get(sim_estado, 'Outro')
-    mult_t = 0.83 if sim_trailer == "Dry Van" else (1.30 if sim_trailer == "Flatbed" else 1.10)
-    mult_r = 1.20 if sim_rota == 'OTR' else (0.90 if sim_rota == 'Regional' else 0.65)
-    sim_previsao = (sim_milhas * mult_t * mult_r) * (1 - (sim_folgas * 0.05))
+    sim_previsao = calcular_previsao_ganho(sim_milhas, sim_trailer, sim_rota, sim_folgas)
+    probabilidade_regra = calcular_probabilidade_qualificacao(
+        anos_cdl=sim_cdl,
+        estado=sim_estado,
+        empregado=emp_bin,
+        expectativa_ganho=sim_expectativa,
+        previsao_ganho=sim_previsao,
+        mes_evolucao=12.0,
+    )
 
     entrada_base = pd.DataFrame([{
         'regiao': sim_regiao,
@@ -688,8 +1007,9 @@ def renderizar_aba_ml(df_dados, filtros_texto):
 
     with res1:
         st.markdown("##### Chance de Qualificação do Perfil")
+        st.caption(f"Regra comercial: {probabilidade_regra * 100:.1f}% · cenário no mês 12")
         if prob_qualificacao >= 70:
-            st.success(f"🔥 **Alta Propensão de Fechamento:** {prob_qualificacao:.1f}%")
+            st.success(f"🔥 **Alta probabilidade de qualificação:** {prob_qualificacao:.1f}%")
         elif prob_qualificacao >= corte_pct:
             st.warning(f"⚠️ **Qualificado (Propensão Moderada - Atenção às Objeções):** {prob_qualificacao:.1f}%")
         else:
@@ -825,7 +1145,8 @@ def renderizar_aba_ml(df_dados, filtros_texto):
     # Consolido as métricas dos modelos e a tendência para alimentar a seção de IA da aba de ML
     top5_features = ", ".join([f"{row['Fator']} ({row['Peso (%)']:.1f}%)" for _, row in df_imp.head(5).iterrows()])
     resumo_ml = (
-        f"- Modelo de Qualificação: Taxa de Acerto {metricas_clf['acuracia']:.1f}%, Assertividade nos Aprovados {metricas_clf['precisao']:.1f}%, Captura de Bons Leads (Recall) {metricas_clf['recall']:.1f}%\n"
+        f"- Classificador de qualificação no teste temporal: precisão {metricas_clf['precisao']:.1f}%, recall {metricas_clf['recall']:.1f}%, F1 {metricas_clf['f1']:.1f}%, limiar {metricas_clf['limiar']:.2f}\n"
+        f"- Regra comercial de referência no teste: precisão {metricas_regra['precisao']:.1f}%, recall {metricas_regra['recall']:.1f}%, F1 {metricas_regra['f1']:.1f}%\n"
         f"- Estimativa Salarial: Aderência {metricas_reg['r2']*100:.0f}%, Margem de Erro Média = ±${metricas_reg['mae']:,.2f}\n"
         f"- Top 5 fatores que mais pesam na aprovação: {top5_features}\n"
         f"- Tendência Mensal: {resumo_tendencia}"
@@ -958,6 +1279,7 @@ if not df_geral.empty:
                 ).reset_index()
                 df_mapa['taxa_qual'] = (df_mapa['qualificados'] / df_mapa['total']) * 100
                 
+                # Desafio 7: Mapa de concentração de leads e taxa de qualificação por estado.
                 fig_mapa = px.choropleth(
                     df_mapa, locations='estado', locationmode="USA-states", color='taxa_qual', scope="usa",
                     custom_data=['total', 'qualificados', 'taxa_qual'],

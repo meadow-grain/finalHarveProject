@@ -1,98 +1,86 @@
-Este é um projeto académico e de portfólio que simula um ambiente real de operações de receitas (RevOps) e análise de dados para uma empresa de leasing de camiões nos Estados Unidos, focada em atrair motoristas independentes (Owner-Operators).
+# Inteligência Comercial para Leasing de Caminhões
 
-O projeto é composto por duas partes principais:
+Projeto acadêmico e de portfólio que simula operações de receita (RevOps) para uma empresa fictícia de leasing de caminhões nos Estados Unidos. Os leads e resultados são sintéticos; não representam conversões observadas em uma operação real.
 
-1. Robô de Geração de Dados (ETL / Faker): Um script que simula a entrada de leads (potenciais clientes) em tempo real, aplicando regras de negócio complexas, vieses geográficos e comportamentais.
-2. Dashboard Interativo (Streamlit): Um painel de inteligência em tempo real para analisar o funil de vendas, perfil de cliente ideal (ICP), viabilidade financeira e eficiência operacional, integrado com Inteligência Artificial para recomendações estratégicas.
+## Componentes
 
-✨ Funcionalidades Principais:
+- **Gerador real:** `..\faker\faking.py` gera entre 10 mil e 15 mil leads históricos e grava na tabela `leads`. A pasta `faker` precisa permanecer irmã desta pasta para o script importar as regras compartilhadas em `pycodes\business_rules.py`.
+- **Placeholder:** `pycodes\faking-placeholder.py` contém a versão sem conexão configurada, e `gerar_lote_leads(...)` devolve um DataFrame em memória. A execução direta ainda chama a rotina de inserção, que não tem um `engine` configurado; use a função por um chamador Python.
+- **Dashboard:** `pycodes\dashboard.py` consulta PostgreSQL e mostra visão executiva, análise geográfica, ICP, gap financeiro, desempenho operacional e previsões de ML. Atualiza a página a cada 30 segundos e oferece recomendações via Gemini.
+- **Regras compartilhadas:** `pycodes\business_rules.py` centraliza o cálculo de ganho previsto, a elegibilidade e a probabilidade de qualificação. O gerador real, placeholder, ETL e simulador usam esse módulo.
+- **Esquema:** `schemas.sql` cria a tabela e índices para PostgreSQL.
 
-1. Simulação de Dados Realista: Geração de leads utilizando a biblioteca Faker, com lógicas complexas que cruzam a experiência do motorista (Anos de CDL), o custo de vida do estado (ex: Northeast vs Midwest) e a sua motivação principal para determinar as suas expectativas financeiras e a rota desejada (OTR, Regional ou Local).
-2. Painel em Tempo Real: O dashboard atualiza-se automaticamente a cada 15 segundos para refletir as captações mais recentes do sistema.
-3. Análise Geográfica: Mapas coropléticos e gráficos que cruzam a localização com o tipo de equipamento (Reefer, Dry Van, Flatbed) e rotas.
-4. Métricas Financeiras (Gap de Realidade): Análise detalhada entre a expectativa de ganhos do motorista e a previsão matemática real do sistema (RPM, Milhas, Dias de Folga).
-5. Consultor de IA Integrado: Integração com o modelo Google Gemini para ler as métricas filtradas no painel e gerar relatórios táticos de ação instantâneos para as equipas de Vendas (SDRs) e Marketing.
+## Regras de negócio simuladas
 
-🛠️ Tecnologias Utilizadas
-Linguagem: Python 3.9+
-Interface de Dados / Web: Streamlit, Streamlit-Autorefresh
-Visualização de Dados: Plotly Express
-Base de Dados: MySQL (via SQLAlchemy e PyMySQL)
-Geração de Dados Sintéticos: Faker, Schedule
-Inteligência Artificial: API do Google GenAI (Gemini 1.5 Flash)
+- Ganho previsto: `milhas × multiplicador do trailer × multiplicador da rota × (1 − 5% × dias de folga) × 1,20`.
+- Multiplicadores de trailer: Dry Van 0,83; Flatbed 1,30; Reefer 1,10.
+- Multiplicadores de rota: OTR 1,20; Regional 0,90; Local 0,65.
+- A qualificação considera ganho previsto em relação à expectativa do motorista, situação de emprego, experiência, estado e mês da simulação.
+- Leads com menos de 1 ou mais de 30 anos de CDL, ou dos estados AK e HI, não se qualificam.
+- A qualificação gerada é uma amostra aleatória baseada nessa probabilidade. O dashboard também mostra a probabilidade da regra comercial como referência para a previsão do modelo.
 
-⚙️ Pré-requisitos e Configuração
-1. Base de Dados
-Precisas de ter uma base de dados MySQL disponível. Cria a base de dados que irá receber os dados:
+Essas regras são hipóteses acadêmicas criadas para demonstrar análise de dados. Não são recomendações de crédito ou critérios validados com dados de clientes reais.
 
-SQL
-CREATE DATABASE leasing_prospects;
+## Configuração
 
-2. Dependências Python
-Instala as bibliotecas necessárias. Podes criar um ficheiro requirements.txt com o seguinte:
+1. Use Python 3.9 ou superior.
+2. Instale as dependências na raiz do projeto:
 
-streamlit
-pandas
-sqlalchemy
-pymysql
-streamlit-autorefresh
-plotly
-faker
-schedule
-google-genai
+   ```powershell
+   pip install -r .\requirements.txt
+   ```
 
-Instale-as executando:
+3. Crie um banco PostgreSQL e execute `schemas.sql` no mesmo banco usado pelo gerador real.
+4. Crie `.streamlit\secrets.toml` na raiz do projeto para configurar o dashboard:
 
-Bash
-pip install -r requirements.txt
-3. Variáveis de Ambiente (API Key do Gemini)
-Para a aplicação Streamlit, cria `.streamlit\secrets.toml` na raiz do projeto:
+   ```toml
+   DB_URI = "postgresql+psycopg://USUARIO:SENHA@HOST:PORTA/NOME_DO_BANCO"
+   GEMINI_API_KEY = "SUA_CHAVE_GEMINI"
+   ```
 
-Ini, TOML
-# .streamlit/secrets.toml
-DB_URI = "mysql+pymysql://UTILIZADOR:SENHA@HOST:PORTA/leasing_prospects"
-GEMINI_API_KEY = "COLA_A_TUA_CHAVE_AQUI"
+   O dashboard exige `DB_URI` apontando para o mesmo banco do gerador e usa SSL. `GEMINI_API_KEY` é necessária somente para solicitar recomendações de IA. O `.gitignore` exclui esse arquivo local. A documentação do Streamlit explica [como configurar secrets locais](https://docs.streamlit.io/develop/concepts/connections/secrets-management).
 
-Substitui o valor de `DB_URI` por uma URI válida para a tua base de dados.
-Para executar o gerador pelo PowerShell, define a mesma URI no terminal antes de iniciar o script:
+5. Mantenha `faker` e `finalHarveProject` como pastas irmãs. O gerador real usa a conexão definida no próprio arquivo `..\faker\faking.py`; o dashboard usa `DB_URI` do `secrets.toml`.
 
-```powershell
-$env:DB_URI = "mysql+pymysql://UTILIZADOR:SENHA@HOST:PORTA/leasing_prospects"
+## Executar
+
+No PowerShell, a partir da raiz de `finalHarveProject`:
+
+1. Gere e grave os leads:
+
+   ```powershell
+   python ..\faker\faking.py
+   ```
+
+   O script pergunta se deve limpar os dados existentes. Responder `s` executa `TRUNCATE TABLE leads RESTART IDENTITY`; depois, o script pergunta se deve inserir dados. Responder `n` à primeira pergunta mantém os dados existentes e segue para a geração.
+
+2. Inicie o dashboard em outro terminal:
+
+   ```powershell
+   streamlit run .\pycodes\dashboard.py
+   ```
+
+3. Abra `http://localhost:8501`.
+
+O arquivo `pycodes\scheduler.py` não faz parte da versão atual. O gerador real executa uma carga em lote e não roda continuamente.
+
+## Estrutura
+
+```text
+MiCursito/
+├── faker/
+│   └── faking.py
+└── finalHarveProject/
+    ├── .streamlit/
+    ├── pycodes/
+    │   ├── business_rules.py
+    │   ├── dashboard.py
+    │   └── faking-placeholder.py
+    ├── requirements.txt
+    └── schemas.sql
 ```
 
-O ficheiro `secrets.toml` é local e não deve ser enviado para o GitHub.
+## Autor
 
-🚀 Como Executar o Projeto
-O ecossistema funciona melhor quando executas os dois scripts em terminais separados.
-
-Passo 1: Iniciar o Robô Gerador de Leads
-Abre um terminal e executa o scheduler. Ele irá injetar entre 10 a 20 leads no banco de dados a cada 30 segundos.
-
-Bash
-python .\pycodes\scheduler.py
-Passo 2: Iniciar o Dashboard
-Abre um segundo terminal e inicia a aplicação Streamlit.
-
-Bash
-streamlit run .\pycodes\dashboard.py
-O painel abrirá automaticamente no teu navegador padrão (normalmente em http://localhost:8501).
-
-🧠 Regras de Negócio Implementadas (O "Motor" do Faker)
-Para tornar os dados o mais próximos possível da realidade, o script gerador não atira dados aleatórios. Ele segue vieses lógicos:
-
-- Fator de Experiência (CDL): Condutores veteranos tendem a preferir rotas Regionais ou Locais, enquanto condutores com pouca experiência são empurrados para as rotas interestaduais (OTR).
-
-- Fator Geográfico: Fortes concentrações logísticas (Texas e Califórnia) recebem bónus de volume. Motoristas do Northeast exigem expectativas salariais maiores devido ao custo de vida, enquanto os do Midwest aceitam valores menores.
-
-- Fator Motivacional: Motoristas cuja principal dor é a "Falta de Tempo em Casa" fogem do OTR e exigem mais dias de folga, reduzindo os seus ganhos e a taxa de qualificação financeira.
-
-- Desqualificação Direta: Condutores localizados no Alasca (AK) ou Havai (HI) ou sem anos de experiência comercial (0 anos) são desqualificados matematicamente pelo algoritmo.
-
-👨‍💻 Autor
-Desenvolvido como projeto de conclusão/portefólio em Ciência de Dados e Inteligência Comercial.
-
-Nome: Victor Gabriel Santos da Fé
-
-LinkedIn: https://www.linkedin.com/in/victor-da-fe/
-
-Email: victordafe49@gmail.com
+Victor Gabriel Santos da Fé<br>
+[LinkedIn](https://www.linkedin.com/in/victor-da-fe/) · [victordafe49@gmail.com](mailto:victordafe49@gmail.com)
