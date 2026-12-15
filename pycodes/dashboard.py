@@ -718,230 +718,48 @@ def treinar_modelos_ml(df_treino):
         metricas_regra,
     )
 
-# Isolei essa aba com @st.fragment para que mexer nos controles do simulador não recarregue o painel inteiro
-@st.fragment
-def renderizar_aba_ml(df_dados, filtros_texto):
-    st.markdown("### Inteligência Preditiva & Priorização de Leads")
-    st.write("A classificação de qualificação é o foco desta análise. A estimativa salarial e a tendência mensal aparecem como análises complementares.")
-    st.caption("Os rótulos são sintéticos; estas métricas medem a recuperação dos padrões simulados, não o desempenho em leads reais.")
-
-    # Garanto um volume mínimo de dados e pelo menos duas classes diferentes antes de rodar o treino
+def obter_resultados_ml(df_dados):
     if len(df_dados) < 50 or df_dados['qualificou'].nunique() < 2:
-        st.warning("Volume de dados insuficiente ou apenas uma classe presente nos filtros atuais para treinar os modelos (mínimo de 50 leads com aprovados e reprovados).")
-        return
+        st.warning("Ajuste os filtros para incluir ao menos 50 leads, com qualificados e não qualificados.")
+        return None
 
     try:
-        with st.spinner("Treinando e avaliando os modelos em períodos separados..."):
-            (
-                clf_model,
-                metricas_clf,
-                df_imp,
-                reg_model,
-                metricas_reg,
-                df_corr,
-                df_separacao,
-                metricas_regra,
-            ) = treinar_modelos_ml(df_dados)
-    except ValueError as erro:
-        st.warning(f"Não foi possível montar uma avaliação temporal válida: {erro}")
+        with st.spinner("Preparando as análises de qualificação..."):
+            return treinar_modelos_ml(df_dados)
+    except ValueError:
+        st.warning("Não há dados suficientes em algum período para avaliar o modelo. Ajuste os filtros.")
+        return None
+
+
+@st.fragment
+def renderizar_aba_ml(df_dados, filtros_texto):
+    st.markdown("### Previsões de Qualificação")
+    st.write("Veja uma leitura rápida do modelo e teste como diferentes perfis se encaixam nos critérios atuais.")
+    st.caption("Os dados e rótulos são sintéticos; os resultados mostram padrões simulados, não desempenho em leads reais.")
+
+    resultado_ml = obter_resultados_ml(df_dados)
+    if resultado_ml is None:
         return
+    clf_model, metricas_clf, df_imp, reg_model, metricas_reg, *_ = resultado_ml
 
-    # Exibo métricas do período final, que não participou do treino nem da escolha do limiar
-    st.markdown("#### Avaliação da Qualificação (Teste Temporal Final)")
-    st.caption("Treino: 70% mais antigo · validação: 15% seguinte para escolher o limiar · teste: 15% mais recente.")
-    valor_ap = (
-        f"{metricas_clf['average_precision']:.1f}%"
-        if metricas_clf['average_precision'] is not None else "N/D"
+    st.markdown("#### Como o modelo se saiu nos leads mais recentes")
+    c1, c2, c3 = st.columns(3)
+    c1.metric(
+        "Acertos gerais",
+        f"{metricas_clf['acuracia']:.1f}%",
+        help="Percentual de leads que o modelo classificou corretamente.",
     )
-    m1, m2, m3, m4, m5 = st.columns(5)
-    with m1:
-        st.metric(
-            "Acurácia",
-            f"{metricas_clf['acuracia']:.1f}%",
-            help="Percentual de classificações corretas no período de teste mais recente."
-        )
-    with m2:
-        st.metric(
-            "Precisão",
-            f"{metricas_clf['precisao']:.1f}%",
-            help="Entre os leads previstos como qualificados, quantos foram qualificados no conjunto de teste."
-        )
-    with m3:
-        st.metric(
-            "Recall",
-            f"{metricas_clf['recall']:.1f}%",
-            help="Entre os leads qualificados no teste, quantos o modelo identificou."
-        )
-    with m4:
-        st.metric(
-            "F1",
-            f"{metricas_clf['f1']:.1f}%",
-            help="Média harmônica de precisão e recall; ambos contribuem igualmente."
-        )
-    with m5:
-        st.metric(
-            "Área Precisão-Recall",
-            valor_ap,
-            help="Average precision resume a curva precisão-recall no conjunto de teste."
-        )
-
-    st.caption(
-        f"Limiar escolhido na validação: {metricas_clf['limiar']:.2f}. "
-        "O F1 orienta a escolha; a precisão desempata limiares com F1 igual."
+    c2.metric(
+        "Precisão das indicações",
+        f"{metricas_clf['precisao']:.1f}%",
+        help="Entre os leads indicados como qualificados, quantos eram qualificados nos dados.",
     )
-
-    # Desafio 6: Correlação das features e visualização da separação entre treino, validação e teste.
-    st.markdown("#### Desafio 6 — Correlação das Features e Separação dos Dados")
-    col_split, col_corr = st.columns(2)
-    with col_split:
-        fig_split = go.Figure()
-        cores_split = {"Treino": "#1f77b4", "Validação": "#ff7f0e", "Teste": "#d62728"}
-        for _, linha in df_separacao.iterrows():
-            nome_conjunto = linha['Conjunto']
-            fig_split.add_trace(go.Scatter(
-                x=[linha['Início'], linha['Fim']],
-                y=[nome_conjunto, nome_conjunto],
-                mode="lines+markers",
-                line=dict(color=cores_split[nome_conjunto], width=16),
-                marker=dict(color=cores_split[nome_conjunto], size=8),
-                name=nome_conjunto,
-                hovertemplate=(
-                    f"{nome_conjunto}<br>Data: %{{x|%d/%m/%Y}}<br>"
-                    f"Leads: {int(linha['Leads']):,}<br>"
-                    f"Qualificados: {int(linha['Qualificados']):,}<extra></extra>"
-                ),
-            ))
-        fig_split.update_layout(
-            title="Divisão cronológica do conjunto de dados",
-            xaxis_title="Data de captação",
-            yaxis=dict(categoryorder="array", categoryarray=["Treino", "Validação", "Teste"]),
-            height=360,
-            showlegend=False,
-            margin=dict(l=15, r=15, t=55, b=40),
-        )
-        st.plotly_chart(fig_split, use_container_width=True)
-        st.dataframe(df_separacao, hide_index=True, use_container_width=True)
-
-    with col_corr:
-        fig_corr = go.Figure(go.Heatmap(
-            z=df_corr.to_numpy(),
-            x=df_corr.columns.tolist(),
-            y=df_corr.index.tolist(),
-            colorscale="RdBu",
-            zmin=-1,
-            zmax=1,
-            colorbar=dict(title="Pearson r"),
-            hovertemplate="%{y}<br>%{x}<br>Correlação: %{z:.2f}<extra></extra>",
-        ))
-        fig_corr.update_layout(
-            title=f"Correlação entre as {len(df_corr)} features mais ligadas à qualificação",
-            height=460,
-            margin=dict(l=15, r=15, t=55, b=110),
-        )
-        fig_corr.update_xaxes(tickangle=-45)
-        st.plotly_chart(fig_corr, use_container_width=True)
-        st.caption("As features foram selecionadas e correlacionadas usando apenas o conjunto de treino.")
-
-    st.markdown("#### Modelo versus regra comercial existente")
-    df_comparativo = pd.DataFrame([
-        {
-            "Referência": "Modelo de ML",
-            "Limiar": metricas_clf['limiar'],
-            "Precisão no teste": metricas_clf['precisao'],
-            "Recall no teste": metricas_clf['recall'],
-            "F1 no teste": metricas_clf['f1'],
-        },
-        {
-            "Referência": "Regra comercial",
-            "Limiar": metricas_regra['limiar'],
-            "Precisão no teste": metricas_regra['precisao'],
-            "Recall no teste": metricas_regra['recall'],
-            "F1 no teste": metricas_regra['f1'],
-        },
-    ])
-    st.dataframe(
-        df_comparativo.style.format({
-            "Limiar": "{:.2f}",
-            "Precisão no teste": "{:.1f}%",
-            "Recall no teste": "{:.1f}%",
-            "F1 no teste": "{:.1f}%",
-        }),
-        hide_index=True,
-        use_container_width=True,
+    c3.metric(
+        "Qualificados identificados",
+        f"{metricas_clf['recall']:.1f}%",
+        help="Entre todos os leads qualificados, quantos o modelo encontrou.",
     )
-    st.caption("O limiar da regra é ajustado apenas para a comparação offline e não altera a qualificação nem a geração dos dados.")
-
-    matriz = metricas_clf['matriz_confusao']
-    with st.expander("Curva precisão-recall e matriz de confusão no teste", expanded=False):
-        col_curva, col_matriz = st.columns(2)
-        with col_curva:
-            fig_pr = go.Figure()
-            for nome_modelo, metricas_modelo, cor in (
-                ("Classificador", metricas_clf, "#1f77b4"),
-                ("Regra comercial", metricas_regra, "#ff7f0e"),
-            ):
-                if metricas_modelo['curva_precision'] is not None:
-                    fig_pr.add_trace(go.Scatter(
-                        x=metricas_modelo['curva_recall'],
-                        y=metricas_modelo['curva_precision'],
-                        mode="lines",
-                        line=dict(color=cor, shape="hv"),
-                        name=f"{nome_modelo} (AP {metricas_modelo['average_precision']:.1f}%)",
-                    ))
-            total_teste = int(df_separacao.iloc[2]['Leads'])
-            prevalencia_teste = (
-                int(df_separacao.iloc[2]['Qualificados']) / total_teste
-                if total_teste else 0
-            )
-            fig_pr.add_hline(
-                y=prevalencia_teste,
-                line_dash="dash",
-                line_color="gray",
-                annotation_text="Prevalência no teste",
-            )
-            fig_pr.update_layout(
-                title="Trade-off entre precisão e recall",
-                xaxis_title="Recall",
-                yaxis_title="Precisão",
-                xaxis=dict(range=[0, 1]),
-                yaxis=dict(range=[0, 1]),
-                height=360,
-                margin=dict(l=15, r=15, t=55, b=45),
-            )
-            if metricas_clf['curva_precision'] is None:
-                st.info("A curva precisão-recall requer as duas classes no teste.")
-            else:
-                st.plotly_chart(fig_pr, use_container_width=True)
-
-        with col_matriz:
-            fig_matriz = go.Figure(go.Heatmap(
-                z=matriz,
-                x=["Previsto: não qualifica", "Previsto: qualifica"],
-                y=["Real: não qualifica", "Real: qualifica"],
-                colorscale="Blues",
-                showscale=False,
-                hovertemplate="%{y}<br>%{x}<br>Leads: %{z}<extra></extra>",
-            ))
-            for indice_linha, linha_matriz in enumerate(matriz):
-                for indice_coluna, quantidade in enumerate(linha_matriz):
-                    fig_matriz.add_annotation(
-                        x=["Previsto: não qualifica", "Previsto: qualifica"][indice_coluna],
-                        y=["Real: não qualifica", "Real: qualifica"][indice_linha],
-                        text=str(quantidade),
-                        showarrow=False,
-                        font=dict(color="black", size=15),
-                    )
-            fig_matriz.update_layout(
-                title="Matriz de confusão",
-                height=360,
-                margin=dict(l=15, r=15, t=55, b=75),
-            )
-            st.plotly_chart(fig_matriz, use_container_width=True)
-
-    with st.expander("Modelo secundário: estimativa salarial", expanded=False):
-        reg1, reg2 = st.columns(2)
-        reg1.metric("R² no teste temporal", f"{metricas_reg['r2'] * 100:.1f}%")
-        reg2.metric("Erro absoluto médio", f"${metricas_reg['mae']:,.2f}")
+    st.caption("As taxas são calculadas em um período mais recente que os dados usados para ajustar o modelo.")
 
     st.markdown("---")
     st.markdown("#### Simulador de Pré-Qualificação de Lead")
@@ -965,15 +783,6 @@ def renderizar_aba_ml(df_dados, filtros_texto):
     emp_bin = 1 if sim_empregado == "Empregado" else 0
     sim_regiao = MAPEAMENTO_REGIOES.get(sim_estado, 'Outro')
     sim_previsao = calcular_previsao_ganho(sim_milhas, sim_trailer, sim_rota, sim_folgas)
-    probabilidade_regra = calcular_probabilidade_qualificacao(
-        anos_cdl=sim_cdl,
-        estado=sim_estado,
-        empregado=emp_bin,
-        expectativa_ganho=sim_expectativa,
-        previsao_ganho=sim_previsao,
-        mes_evolucao=12.0,
-    )
-
     entrada_base = pd.DataFrame([{
         'regiao': sim_regiao,
         'estado': sim_estado,
@@ -1007,18 +816,17 @@ def renderizar_aba_ml(df_dados, filtros_texto):
 
     with res1:
         st.markdown("##### Chance de Qualificação do Perfil")
-        st.caption(f"Regra comercial: {probabilidade_regra * 100:.1f}% · cenário no mês 12")
         if prob_qualificacao >= 70:
-            st.success(f"🔥 **Alta probabilidade de qualificação:** {prob_qualificacao:.1f}%")
+            st.success(f"🔥 **Chance alta de qualificação:** {prob_qualificacao:.1f}%")
         elif prob_qualificacao >= corte_pct:
-            st.warning(f"⚠️ **Qualificado (Propensão Moderada - Atenção às Objeções):** {prob_qualificacao:.1f}%")
+            st.warning(f"⚠️ **Chance de qualificação:** {prob_qualificacao:.1f}% · recomendamos revisar o perfil")
         else:
-            st.error(f"❄️ **Baixa Propensão de Qualificação:** {prob_qualificacao:.1f}%")
+            st.error(f"❄️ **Chance baixa de qualificação:** {prob_qualificacao:.1f}%")
         st.progress(int(prob_qualificacao))
 
     with res2:
-        st.markdown("##### Faixa Salarial Esperada para este Perfil")
-        st.info(f"**Expectativa Típica de Mercado:** ${expectativa_estimada:,.2f} *(margem média de ±${metricas_reg['mae']:,.2f})*")
+        st.markdown("##### Estimativa de ganho para este perfil")
+        st.info(f"**Estimativa do modelo:** ${expectativa_estimada:,.2f} *(erro médio histórico de ±${metricas_reg['mae']:,.2f})*")
         if diferenca_exp > 200:
             st.caption(f"O motorista está pedindo **${diferenca_exp:,.2f} acima** da média histórica de perfis semelhantes.")
         elif diferenca_exp < -200:
@@ -1054,7 +862,7 @@ def renderizar_aba_ml(df_dados, filtros_texto):
             meses_parciais_removidos = True
         df_serie = df_completos.reset_index(drop=True)
 
-    resumo_tendencia = "Histórico mensal insuficiente para projeção de tendência (menos de 2 meses completos)."
+    resumo_tendencia = "Histórico insuficiente para projetar a tendência mensal."
 
     # Com pelo menos dois meses completos de histórico, ajusto a reta de tendência e projeto os próximos meses
     if len(df_serie) >= 2:
@@ -1110,48 +918,248 @@ def renderizar_aba_ml(df_dados, filtros_texto):
         ))
 
         taxa_crescimento_mensal = lr_model.coef_[0]
-        r2_lin = r2_score(y_lin, df_serie['tendencia_historica'])
-        resumo_tendencia = f"Ritmo mensal: {taxa_crescimento_mensal:+.1f} leads qualificados/mês (aderência de {r2_lin*100:.0f}%); projeção para {meses_futuros} meses: {[round(float(v), 1) for v in previsoes_futuras]}."
+        resumo_tendencia = f"Ritmo observado de {taxa_crescimento_mensal:+.1f} leads qualificados/mês; projeção para {meses_futuros} meses: {[round(float(v), 1) for v in previsoes_futuras]}."
 
         fig_lr.update_layout(
-            title=f"Tendência e Previsão de Qualificações Mensais (Ritmo: {taxa_crescimento_mensal:+.1f} leads/mês | Aderência: {r2_lin*100:.0f}%)",
+            title="Qualificações mensais: histórico e projeção",
             xaxis_title="Mês / Ano",
             yaxis_title="Volume de Leads Qualificados",
             hovermode="x unified"
         )
         st.plotly_chart(fig_lr, use_container_width=True)
+        st.caption("A projeção estende a tendência observada no histórico e serve como referência, não como garantia de resultado.")
         if meses_parciais_removidos:
             st.caption("ℹ️ Meses com coleta parcial nas extremidades do período (como o mês atual sem novas execuções do gerador) foram desconsiderados para não distorcer a linha de tendência.")
     else:
         st.info("Selecione um período maior nos filtros (pelo menos 2 meses distintos) para calcular a linha de tendência.")
 
-    st.markdown("---")
+    st.markdown("#### Informações que mais ajudam o modelo a classificar os leads")
     fig_imp = px.bar(
         df_imp.sort_values(by='Peso (%)', ascending=True),
         x='Peso (%)',
         y='Fator',
         orientation='h',
-        title="Os Fatores que Mais Pesam na Aprovação do Motorista",
+        title="Principais informações consideradas pelo modelo",
         color='Peso (%)',
         color_continuous_scale='Blues'
     )
-    fig_imp.update_traces(
-        hovertemplate="<b>%{y}</b><br>Impacto na Decisão: <b>%{x:.1f}%</b><extra></extra>"
-    )
-    fig_imp.update_coloraxes(colorbar_title="Impacto (%)", colorbar_ticksuffix="%")
-    fig_imp.update_layout(xaxis_title="Impacto na Decisão (%)", yaxis_title="Critério Avaliado")
+    fig_imp.update_traces(hovertemplate="<b>%{y}</b><br>Importância relativa: <b>%{x:.1f}%</b><extra></extra>")
+    fig_imp.update_coloraxes(colorbar_title="Importância (%)", colorbar_ticksuffix="%")
+    fig_imp.update_layout(xaxis_title="Importância relativa (%)", yaxis_title="Informação")
     st.plotly_chart(fig_imp, use_container_width=True)
+    st.caption("As barras mostram quais informações o modelo mais usou nesta análise. Elas indicam associação, não causa.")
 
-    # Consolido as métricas dos modelos e a tendência para alimentar a seção de IA da aba de ML
+    # Consolido uma leitura resumida para o consultor de IA da aba executiva
     top5_features = ", ".join([f"{row['Fator']} ({row['Peso (%)']:.1f}%)" for _, row in df_imp.head(5).iterrows()])
     resumo_ml = (
-        f"- Classificador de qualificação no teste temporal: precisão {metricas_clf['precisao']:.1f}%, recall {metricas_clf['recall']:.1f}%, F1 {metricas_clf['f1']:.1f}%, limiar {metricas_clf['limiar']:.2f}\n"
-        f"- Regra comercial de referência no teste: precisão {metricas_regra['precisao']:.1f}%, recall {metricas_regra['recall']:.1f}%, F1 {metricas_regra['f1']:.1f}%\n"
-        f"- Estimativa Salarial: Aderência {metricas_reg['r2']*100:.0f}%, Margem de Erro Média = ±${metricas_reg['mae']:,.2f}\n"
-        f"- Top 5 fatores que mais pesam na aprovação: {top5_features}\n"
-        f"- Tendência Mensal: {resumo_tendencia}"
+        f"- Acertos gerais: {metricas_clf['acuracia']:.1f}%\n"
+        f"- Precisão das indicações: {metricas_clf['precisao']:.1f}%\n"
+        f"- Leads qualificados identificados: {metricas_clf['recall']:.1f}%\n"
+        f"- Principais informações usadas pelo modelo: {top5_features}\n"
+        f"- Tendência mensal de qualificação: {resumo_tendencia}"
     )
-    renderizar_secao_ia("ml", "Previsões & Machine Learning", resumo_ml, filtros_texto, dentro_de_fragment=True)
+    renderizar_secao_ia("ml", "Previsões", resumo_ml, filtros_texto, dentro_de_fragment=True)
+
+
+def renderizar_aba_ml_deep(df_dados):
+    st.markdown("### ML Deep — avaliação detalhada")
+    st.write("Esta aba reúne os detalhes técnicos para explicar como avaliamos o modelo e quais limites considerar.")
+    st.caption("A base e os rótulos são sintéticos. Os resultados indicam como o modelo recupera padrões simulados; não comprovam desempenho em leads reais.")
+
+    resultado_ml = obter_resultados_ml(df_dados)
+    if resultado_ml is None:
+        return
+    (
+        _,
+        metricas_clf,
+        _,
+        _,
+        metricas_reg,
+        df_corr,
+        df_separacao,
+        metricas_regra,
+    ) = resultado_ml
+
+    st.markdown("#### Como os dados foram separados no tempo")
+    fig_split = go.Figure()
+    cores_split = {"Treino": "#1f77b4", "Validação": "#ff7f0e", "Teste": "#d62728"}
+    for _, linha in df_separacao.iterrows():
+        nome_conjunto = linha['Conjunto']
+        fig_split.add_trace(go.Scatter(
+            x=[linha['Início'], linha['Fim']],
+            y=[nome_conjunto, nome_conjunto],
+            mode="lines+markers",
+            line=dict(color=cores_split[nome_conjunto], width=16),
+            marker=dict(color=cores_split[nome_conjunto], size=8),
+            name=nome_conjunto,
+            hovertemplate=(
+                f"{nome_conjunto}<br>Data: %{{x|%d/%m/%Y}}<br>"
+                f"Leads: {int(linha['Leads']):,}<br>"
+                f"Qualificados: {int(linha['Qualificados']):,}<extra></extra>"
+            ),
+        ))
+    fig_split.update_layout(
+        title="Períodos usados para treino, calibração e avaliação",
+        xaxis_title="Data de captação",
+        yaxis=dict(categoryorder="array", categoryarray=["Treino", "Validação", "Teste"]),
+        height=390,
+        showlegend=False,
+        margin=dict(l=15, r=15, t=55, b=45),
+    )
+    st.plotly_chart(fig_split, use_container_width=True)
+    st.caption("O modelo aprende com os 70% mais antigos. Os 15% seguintes ajudam a escolher o ponto de corte; os 15% finais medem o resultado em dados posteriores.")
+
+    st.dataframe(df_separacao, hide_index=True, use_container_width=True)
+    st.caption("A tabela mostra o intervalo de datas e quantos leads qualificados ficaram em cada grupo.")
+
+    # Desafio 6: Correlação das features e visualização da separação entre treino, validação e teste.
+    st.markdown("#### Como as informações se relacionam")
+    valores_corr = df_corr.to_numpy()
+    fig_corr = go.Figure(go.Heatmap(
+        z=valores_corr,
+        x=df_corr.columns.tolist(),
+        y=df_corr.index.tolist(),
+        colorscale="RdBu_r",
+        zmin=-1,
+        zmax=1,
+        colorbar=dict(
+            title="Pearson r",
+            tickvals=[-1, -0.5, 0, 0.5, 1],
+            ticktext=["−100%", "−50%", "0%", "+50%", "+100%"],
+        ),
+        hovertemplate="%{y}<br>%{x}<br>r = %{z:.2f} (%{z:.0%})<extra></extra>",
+    ))
+    for indice_linha, nome_linha in enumerate(df_corr.index):
+        for indice_coluna, nome_coluna in enumerate(df_corr.columns):
+            coeficiente = float(valores_corr[indice_linha, indice_coluna])
+            fig_corr.add_annotation(
+                x=nome_coluna,
+                y=nome_linha,
+                text=f"{coeficiente:+.0%}",
+                showarrow=False,
+                font=dict(
+                    color="white" if abs(coeficiente) >= 0.65 else "#20252b",
+                    size=10,
+                ),
+            )
+    fig_corr.update_layout(
+        title=f"Correlação entre as {len(df_corr)} principais informações do modelo",
+        height=650,
+        margin=dict(l=20, r=20, t=60, b=145),
+    )
+    fig_corr.update_xaxes(tickangle=-45)
+    st.plotly_chart(fig_corr, use_container_width=True)
+    st.caption("Os números mostram r × 100: +50% indica que duas informações tendem a subir juntas; −50% indica que uma tende a cair quando a outra sobe. Correlação não prova causa. O cálculo usa somente dados de treino.")
+
+    st.markdown("#### Desempenho do modelo de qualificação")
+    ap_teste = metricas_clf['average_precision']
+    ap_texto = f"{ap_teste:.1f}%" if ap_teste is not None else "N/D"
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Precisão", f"{metricas_clf['precisao']:.1f}%")
+    m2.metric("Recall", f"{metricas_clf['recall']:.1f}%")
+    m3.metric("F1", f"{metricas_clf['f1']:.1f}%")
+    m4.metric("Área precisão-recall", ap_texto)
+    st.caption("Precisão mede quantas indicações de qualificação estavam corretas. Recall mede quantos qualificados foram encontrados. F1 equilibra as duas medidas; a área resume a curva abaixo.")
+    st.caption(f"Ponto de corte escolhido na validação: {metricas_clf['limiar']:.2f}. F1 orienta a escolha e a precisão desempata resultados iguais.")
+
+    st.markdown("#### Comparação com a regra comercial atual")
+    df_comparativo = pd.DataFrame([
+        {
+            "Referência": "Modelo de ML",
+            "Ponto de corte": metricas_clf['limiar'],
+            "Precisão": metricas_clf['precisao'],
+            "Recall": metricas_clf['recall'],
+            "F1": metricas_clf['f1'],
+        },
+        {
+            "Referência": "Regra comercial",
+            "Ponto de corte": metricas_regra['limiar'],
+            "Precisão": metricas_regra['precisao'],
+            "Recall": metricas_regra['recall'],
+            "F1": metricas_regra['f1'],
+        },
+    ])
+    st.dataframe(
+        df_comparativo.style.format({
+            "Ponto de corte": "{:.2f}",
+            "Precisão": "{:.1f}%",
+            "Recall": "{:.1f}%",
+            "F1": "{:.1f}%",
+        }),
+        hide_index=True,
+        use_container_width=True,
+    )
+    st.caption("As duas referências usam o mesmo período de teste. O ponto de corte da regra é calibrado só para esta comparação e não altera a regra de negócio.")
+
+    st.markdown("#### Curva precisão-recall")
+    if metricas_clf['curva_precision'] is None:
+        st.info("A curva precisa de leads qualificados e não qualificados no período de teste.")
+    else:
+        fig_pr = go.Figure()
+        for nome_modelo, metricas_modelo, cor in (
+            ("Modelo de ML", metricas_clf, "#1f77b4"),
+            ("Regra comercial", metricas_regra, "#ff7f0e"),
+        ):
+            if metricas_modelo['curva_precision'] is not None:
+                fig_pr.add_trace(go.Scatter(
+                    x=metricas_modelo['curva_recall'],
+                    y=metricas_modelo['curva_precision'],
+                    mode="lines",
+                    line=dict(color=cor, shape="hv"),
+                    name=f"{nome_modelo} (área {metricas_modelo['average_precision']:.1f}%)",
+                ))
+        total_teste = int(df_separacao.iloc[2]['Leads'])
+        prevalencia_teste = int(df_separacao.iloc[2]['Qualificados']) / total_teste if total_teste else 0
+        fig_pr.add_hline(
+            y=prevalencia_teste,
+            line_dash="dash",
+            line_color="gray",
+            annotation_text="Referência do teste",
+        )
+        fig_pr.update_layout(
+            title="Precisão conforme aumenta a captura de leads qualificados",
+            xaxis_title="Leads qualificados encontrados (recall)",
+            yaxis_title="Indicações corretas (precisão)",
+            xaxis=dict(range=[0, 1], tickformat=".0%"),
+            yaxis=dict(range=[0, 1], tickformat=".0%"),
+            height=430,
+            margin=dict(l=15, r=15, t=60, b=50),
+        )
+        st.plotly_chart(fig_pr, use_container_width=True)
+        st.caption("Cada ponto representa um ponto de corte diferente. A linha mais alta indica maior precisão para aquele nível de captura; a linha tracejada mostra a proporção de qualificados no teste.")
+
+    st.markdown("#### Matriz de confusão")
+    matriz = metricas_clf['matriz_confusao']
+    fig_matriz = go.Figure(go.Heatmap(
+        z=matriz,
+        x=["Previsto: não qualifica", "Previsto: qualifica"],
+        y=["Real: não qualifica", "Real: qualifica"],
+        colorscale="Blues",
+        showscale=False,
+        hovertemplate="%{y}<br>%{x}<br>Leads: %{z}<extra></extra>",
+    ))
+    for indice_linha, linha_matriz in enumerate(matriz):
+        for indice_coluna, quantidade in enumerate(linha_matriz):
+            fig_matriz.add_annotation(
+                x=["Previsto: não qualifica", "Previsto: qualifica"][indice_coluna],
+                y=["Real: não qualifica", "Real: qualifica"][indice_linha],
+                text=str(quantidade),
+                showarrow=False,
+                font=dict(color="black", size=15),
+            )
+    fig_matriz.update_layout(
+        title="Quantidade de acertos e erros no período de teste",
+        height=400,
+        margin=dict(l=15, r=15, t=60, b=80),
+    )
+    st.plotly_chart(fig_matriz, use_container_width=True)
+    st.caption("A diagonal mostra as classificações corretas. Fora dela ficam os leads que o modelo deixou passar ou sinalizou sem qualificação.")
+
+    st.markdown("#### Análise secundária: estimativa de ganho")
+    reg1, reg2 = st.columns(2)
+    reg1.metric("Variação explicada no teste (R²)", f"{metricas_reg['r2'] * 100:.1f}%")
+    reg2.metric("Erro médio da estimativa", f"${metricas_reg['mae']:,.2f}")
+    st.caption("Este modelo estima valores de ganho e não altera a qualificação. O erro médio indica, em dólares, a distância média entre estimativas e valores observados.")
 
 if not df_geral.empty:
     # Faço esse corte em faixas de experiência para os gráficos de perfil não ficarem poluídos com dezenas de barras
@@ -1171,14 +1179,15 @@ if not df_geral.empty:
     else:
         filtros_ativos_txt = obter_resumo_filtros()
 
-        # Estruturo as 6 abas principais para dividir a análise entre visão executiva, geografia, perfil, finanças, operação e ML
-        tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+        # Estruturo as abas principais e separo a leitura executiva do aprofundamento técnico de ML
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
             "👁 Visão Executiva", 
             "🌏︎ Inteligência Geográfica", 
             "𖦏 Raio-X do ICP", 
             "$ Gap Financeiro", 
             "↗ Desempenho Operacional",
-            "𖣂 Previsões (ML)"
+            "𖣂 Previsões (ML)",
+            "𖣂 ML Deep",
         ])
         
         with tab1:
@@ -1809,6 +1818,9 @@ if not df_geral.empty:
         # Passo df_geral inteiro para os modelos treinarem com toda a janela filtrada (incluindo o período comparativo)
         with tab6:
             renderizar_aba_ml(df_geral, filtros_ativos_txt)
+
+        with tab7:
+            renderizar_aba_ml_deep(df_geral)
 else:
     st.warning("Nenhum dado encontrado na base de dados para construir o painel.")
 
