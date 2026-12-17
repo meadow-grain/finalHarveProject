@@ -307,6 +307,8 @@ def reset_filtros():
     st.session_state.filtro_qual = "Todos"
 
 # Inicializo os estados e regiões na memória da sessão para evitar erros na primeira renderização
+if "filtro_data" not in st.session_state:
+    st.session_state.filtro_data = (min_date, max_date)
 if "filtro_estado" not in st.session_state:
     st.session_state.filtro_estado = sorted(estados_com_dados)
 if "filtro_regiao" not in st.session_state:
@@ -321,10 +323,49 @@ def atualiza_estados_por_regiao():
         estados_correspondentes = sorted(estados_com_dados)
     st.session_state.filtro_estado = estados_correspondentes
 
+def aplicar_quarter(quarter):
+    hoje = datetime.date.today()
+    mes_inicio = (quarter - 1) * 3 + 1
+    mes_fim = mes_inicio + 2
+    inicio = datetime.date(hoje.year, mes_inicio, 1)
+
+    if mes_fim == 12:
+        fim = datetime.date(hoje.year, 12, 31)
+    else:
+        primeiro_dia_proximo_mes = datetime.date(hoje.year, mes_fim + 1, 1)
+        fim = primeiro_dia_proximo_mes - datetime.timedelta(days=1)
+
+    st.session_state.filtro_data = (inicio, min(fim, hoje))
+
 # Aqui eu monto toda a barra lateral onde ficam os controles interativos do dashboard
 st.sidebar.header("Filtros Globais")
 
-datas_selecionadas = st.sidebar.date_input("Período de Captação", [min_date, max_date], min_value=min_date, max_value=max_date, format="DD/MM/YYYY", key="filtro_data")
+hoje = datetime.date.today()
+inicio_ano_atual = datetime.date(hoje.year, 1, 1)
+min_data_filtro = min(min_date, inicio_ano_atual)
+max_data_filtro = max(max_date, hoje)
+
+st.sidebar.caption(f"Atalhos de trimestre — {hoje.year}")
+colunas_quarter = st.sidebar.columns(4)
+for quarter, coluna in enumerate(colunas_quarter, start=1):
+    mes_inicio_quarter = (quarter - 1) * 3 + 1
+    inicio_quarter = datetime.date(hoje.year, mes_inicio_quarter, 1)
+    coluna.button(
+        f"Q{quarter}",
+        key=f"filtro_quarter_{quarter}",
+        use_container_width=True,
+        disabled=inicio_quarter > hoje,
+        on_click=aplicar_quarter,
+        args=(quarter,),
+    )
+
+datas_selecionadas = st.sidebar.date_input(
+    "Período de Captação",
+    min_value=min_data_filtro,
+    max_value=max_data_filtro,
+    format="DD/MM/YYYY",
+    key="filtro_data",
+)
 
 if len(datas_selecionadas) == 2:
     data_inicio, data_fim = datas_selecionadas
