@@ -6,7 +6,7 @@ Projeto acadêmico e de portfólio que simula operações de receita (RevOps) pa
 
 - **Gerador real:** `..\faker\faking.py` gera entre 10 mil e 15 mil leads históricos e grava na tabela `leads`. A pasta `faker` precisa permanecer irmã desta pasta para o script importar as regras compartilhadas em `pycodes\business_rules.py`.
 - **Placeholder:** `pycodes\faking-placeholder.py` contém a versão sem conexão configurada, e `gerar_lote_leads(...)` devolve um DataFrame em memória. A execução direta ainda chama a rotina de inserção, que não tem um `engine` configurado; use a função por um chamador Python.
-- **Dashboard:** `pycodes\dashboard.py` consulta PostgreSQL e mostra visão executiva, análise geográfica, ICP, gap financeiro, desempenho operacional e previsões de ML. Atualiza a página a cada 30 segundos e oferece recomendações via Gemini.
+- **Dashboard:** `pycodes\dashboard.py` consulta PostgreSQL e mostra visão executiva, análise geográfica, ICP, gap financeiro, desempenho operacional e previsões de ML. Atualiza a página a cada 2 minutos e oferece recomendações via Gemini.
 - **Regras compartilhadas:** `pycodes\business_rules.py` centraliza o cálculo de ganho previsto, a elegibilidade e a probabilidade de qualificação. O gerador real, placeholder, ETL e simulador usam esse módulo.
 - **Esquema:** `schemas.sql` cria a tabela e índices para PostgreSQL.
 

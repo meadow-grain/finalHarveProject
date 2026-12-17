@@ -22,8 +22,8 @@ from business_rules import (
 )
 from model_validation import dividir_temporalmente, avaliar_probabilidades, selecionar_limiar_f1
 
-# Aqui eu configuro o painel para se atualizar sozinho a cada 30 segundos, mantendo os dados sempre vivos
-st_autorefresh(interval=30000, limit=None, key="atualizacao_leads") 
+# Aqui eu configuro o painel para se atualizar sozinho a cada 2 minutos, mantendo os dados sempre vivos
+st_autorefresh(interval=120000, limit=None, key="atualizacao_leads") 
 
 # Defini o título da aba e deixei o layout em modo wide para aproveitar melhor o espaço da tela
 st.set_page_config(page_title="Dashboard - Leasing", page_icon="📊", layout="wide")
@@ -250,7 +250,7 @@ if df_limpo_total.empty:
 
 st.caption(
     f"Dados carregados em {dados_atualizados_em.strftime('%d/%m/%Y %H:%M:%S %Z')} · "
-    "atualização automática a cada 30 segundos."
+    "atualização automática a cada 2 minutos."
 )
 
 df_limpo_total['criado_em'] = pd.to_datetime(df_limpo_total['criado_em'])
@@ -535,7 +535,7 @@ def traduzir_fator_decisao(nome_tecnico):
         return f"Motivação: {nome_tecnico.replace('dor_cliente_', '')}"
     return nome_tecnico
 
-# Uso o cache de recursos por 5 minutos para não precisar retreinar os modelos a cada auto-refresh de 30 segundos
+# Uso o cache de recursos por 5 minutos para não precisar retreinar os modelos a cada auto-refresh de 2 minutos
 @st.cache_resource(ttl=300)
 def treinar_modelos_ml(df_treino):
     df_clean = preparar_features_ml(df_treino, incluir_expectativa=True)
@@ -961,10 +961,24 @@ def renderizar_aba_ml(df_dados, filtros_texto):
     renderizar_secao_ia("ml", "Previsões", resumo_ml, filtros_texto, dentro_de_fragment=True)
 
 
+def _cabecalho_ajuda_ml(titulo, explicacao, nivel=4):
+    coluna_titulo, coluna_ajuda = st.columns([0.93, 0.07])
+    with coluna_titulo:
+        st.markdown(f"{'#' * nivel} {titulo}")
+    with coluna_ajuda:
+        with st.popover("?"):
+            st.markdown("**Como interpretar**")
+            st.markdown(explicacao)
+
+
 def renderizar_aba_ml_deep(df_dados):
-    st.markdown("### ML Deep — avaliação detalhada")
-    st.write("Esta aba reúne os detalhes técnicos para explicar como avaliamos o modelo e quais limites considerar.")
-    st.caption("A base e os rótulos são sintéticos. Os resultados indicam como o modelo recupera padrões simulados; não comprovam desempenho em leads reais.")
+    _cabecalho_ajuda_ml(
+        "ML Deep — avaliação detalhada",
+        "Machine learning é um método que aprende padrões em exemplos anteriores. Aqui, o modelo estima a chance de um lead receber o rótulo de qualificado. Os dados são sintéticos, então os resultados explicam a simulação, não o desempenho em leads reais.",
+        nivel=3,
+    )
+    st.write("Explore como a avaliação foi montada e como interpretar cada resultado.")
+    st.caption("Base e rótulos sintéticos. Os resultados não comprovam desempenho em leads reais.")
 
     resultado_ml = obter_resultados_ml(df_dados)
     if resultado_ml is None:
@@ -980,7 +994,14 @@ def renderizar_aba_ml_deep(df_dados):
         metricas_regra,
     ) = resultado_ml
 
-    st.markdown("#### Como os dados foram separados no tempo")
+    _cabecalho_ajuda_ml(
+        "Como os dados foram separados no tempo",
+        "O gráfico mostra de quais datas veio cada grupo. A divisão respeita a ordem cronológica para simular uma previsão feita no futuro:\n\n"
+        "- **Treino (70% mais antigos):** exemplos usados para o modelo aprender.\n"
+        "- **Validação (15% seguintes):** exemplos usados para escolher o ponto de corte.\n"
+        "- **Teste (15% mais recentes):** exemplos reservados para a avaliação final.\n\n"
+        "Passe o cursor sobre uma faixa para ver as datas e a quantidade de leads e qualificados.",
+    )
     fig_split = go.Figure()
     cores_split = {"Treino": "#1f77b4", "Validação": "#ff7f0e", "Teste": "#d62728"}
     for _, linha in df_separacao.iterrows():
@@ -1007,13 +1028,19 @@ def renderizar_aba_ml_deep(df_dados):
         margin=dict(l=15, r=15, t=55, b=45),
     )
     st.plotly_chart(fig_split, use_container_width=True)
-    st.caption("O modelo aprende com os 70% mais antigos. Os 15% seguintes ajudam a escolher o ponto de corte; os 15% finais medem o resultado em dados posteriores.")
 
+    _cabecalho_ajuda_ml(
+        "Resumo dos períodos e volumes",
+        "A tabela detalha o mesmo recorte do gráfico. **Início** e **Fim** mostram o intervalo de datas de cada grupo. **Leads** conta todos os registros no grupo; **Qualificados** conta quantos têm o rótulo de qualificado. Esses rótulos são sintéticos.",
+    )
     st.dataframe(df_separacao, hide_index=True, use_container_width=True)
-    st.caption("A tabela mostra o intervalo de datas e quantos leads qualificados ficaram em cada grupo.")
 
     # Desafio 6: Correlação das features e visualização da separação entre treino, validação e teste.
-    st.markdown("#### Como as informações se relacionam")
+    _cabecalho_ajuda_ml(
+        "Como as informações se relacionam",
+        "Cada quadrado compara duas informações do perfil. O número varia de **−100% a +100%**: valores positivos indicam que as informações tendem a aumentar juntas; valores negativos indicam que uma tende a cair quando a outra aumenta; perto de zero, a relação linear é fraca.\n\n"
+        "Vermelho indica relação positiva e azul, negativa. As até 12 informações exibidas foram selecionadas pela relação com o rótulo no grupo de treino. O gráfico usa somente esse grupo. Correlação mostra associação, não prova que uma informação cause a outra.",
+    )
     valores_corr = df_corr.to_numpy()
     fig_corr = go.Figure(go.Heatmap(
         z=valores_corr,
@@ -1049,49 +1076,63 @@ def renderizar_aba_ml_deep(df_dados):
     )
     fig_corr.update_xaxes(tickangle=-45)
     st.plotly_chart(fig_corr, use_container_width=True)
-    st.caption("Os números mostram r × 100: +50% indica que duas informações tendem a subir juntas; −50% indica que uma tende a cair quando a outra sobe. Correlação não prova causa. O cálculo usa somente dados de treino.")
 
-    st.markdown("#### Desempenho do modelo de qualificação")
+    _cabecalho_ajuda_ml(
+        "O que significam as medidas do modelo",
+        "As quatro medidas usam o grupo de teste e avaliam o modelo no ponto de corte escolhido na validação:\n\n"
+        "- **Precisão:** entre os leads que o modelo indica como qualificados, quantos realmente têm esse rótulo. Maior precisão reduz indicações incorretas.\n"
+        "- **Qualificados encontrados (recall):** entre todos os leads qualificados, quantos o modelo encontrou. Maior recall deixa menos bons leads passarem.\n"
+        "- **Equilíbrio (F1):** combina precisão e recall em uma medida. Cai quando uma das duas medidas é baixa.\n"
+        "- **Resumo da curva:** resume a precisão ao longo de vários pontos de corte; depende também da proporção de qualificados no teste.\n\n"
+        "O **ponto de corte** converte a probabilidade em uma indicação: acima dele, o modelo marca o lead como qualificado. A validação escolhe o valor que maximiza F1; em empate, escolhe a maior precisão. O teste não participa dessa escolha.",
+    )
     ap_teste = metricas_clf['average_precision']
     ap_texto = f"{ap_teste:.1f}%" if ap_teste is not None else "N/D"
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Precisão", f"{metricas_clf['precisao']:.1f}%")
-    m2.metric("Recall", f"{metricas_clf['recall']:.1f}%")
-    m3.metric("F1", f"{metricas_clf['f1']:.1f}%")
-    m4.metric("Área precisão-recall", ap_texto)
-    st.caption("Precisão mede quantas indicações de qualificação estavam corretas. Recall mede quantos qualificados foram encontrados. F1 equilibra as duas medidas; a área resume a curva abaixo.")
-    st.caption(f"Ponto de corte escolhido na validação: {metricas_clf['limiar']:.2f}. F1 orienta a escolha e a precisão desempata resultados iguais.")
+    m1.metric("Precisão nas indicações", f"{metricas_clf['precisao']:.1f}%")
+    m2.metric("Qualificados encontrados", f"{metricas_clf['recall']:.1f}%")
+    m3.metric("Equilíbrio (F1)", f"{metricas_clf['f1']:.1f}%")
+    m4.metric("Resumo da curva", ap_texto)
+    st.caption(f"Ponto de corte do modelo: {metricas_clf['limiar']:.2f} (escolhido na validação).")
 
-    st.markdown("#### Comparação com a regra comercial atual")
+    _cabecalho_ajuda_ml(
+        "Modelo e regra comercial lado a lado",
+        "As duas linhas mostram como cada abordagem classificou os mesmos leads do grupo de teste. **Ponto de corte** é a probabilidade mínima para indicar qualificação. **Precisão**, **qualificados encontrados** e **equilíbrio (F1)** têm os significados explicados acima.\n\n"
+        "A regra comercial também recebe um ponto de corte calibrado na validação, só para permitir uma comparação justa no teste. Isso não muda a regra comercial usada pelo sistema.",
+    )
     df_comparativo = pd.DataFrame([
         {
             "Referência": "Modelo de ML",
             "Ponto de corte": metricas_clf['limiar'],
             "Precisão": metricas_clf['precisao'],
-            "Recall": metricas_clf['recall'],
-            "F1": metricas_clf['f1'],
+            "Qualificados encontrados": metricas_clf['recall'],
+            "Equilíbrio (F1)": metricas_clf['f1'],
         },
         {
             "Referência": "Regra comercial",
             "Ponto de corte": metricas_regra['limiar'],
             "Precisão": metricas_regra['precisao'],
-            "Recall": metricas_regra['recall'],
-            "F1": metricas_regra['f1'],
+            "Qualificados encontrados": metricas_regra['recall'],
+            "Equilíbrio (F1)": metricas_regra['f1'],
         },
     ])
     st.dataframe(
         df_comparativo.style.format({
             "Ponto de corte": "{:.2f}",
             "Precisão": "{:.1f}%",
-            "Recall": "{:.1f}%",
-            "F1": "{:.1f}%",
+            "Qualificados encontrados": "{:.1f}%",
+            "Equilíbrio (F1)": "{:.1f}%",
         }),
         hide_index=True,
         use_container_width=True,
     )
-    st.caption("As duas referências usam o mesmo período de teste. O ponto de corte da regra é calibrado só para esta comparação e não altera a regra de negócio.")
 
-    st.markdown("#### Curva precisão-recall")
+    _cabecalho_ajuda_ml(
+        "Curva de precisão e captura de qualificados",
+        "O eixo horizontal mostra a parcela de leads qualificados que foi encontrada (**recall**). O eixo vertical mostra quantas indicações de qualificação estavam corretas (**precisão**).\n\n"
+        "Cada curva percorre vários pontos de corte. Ao avançar para a direita, o modelo encontra mais qualificados, mas pode fazer mais indicações incorretas. Uma curva mais alta mantém melhor precisão para o mesmo nível de captura.\n\n"
+        "A linha tracejada representa a proporção de qualificados no teste. Ela serve como referência simples: acima dela, a precisão supera essa proporção. O valor na legenda resume o desempenho ao longo da curva.",
+    )
     if metricas_clf['curva_precision'] is None:
         st.info("A curva precisa de leads qualificados e não qualificados no período de teste.")
     else:
@@ -1117,8 +1158,8 @@ def renderizar_aba_ml_deep(df_dados):
             annotation_text="Referência do teste",
         )
         fig_pr.update_layout(
-            title="Precisão conforme aumenta a captura de leads qualificados",
-            xaxis_title="Leads qualificados encontrados (recall)",
+            title="Precisão das indicações conforme cresce a captura",
+            xaxis_title="Qualificados encontrados (recall)",
             yaxis_title="Indicações corretas (precisão)",
             xaxis=dict(range=[0, 1], tickformat=".0%"),
             yaxis=dict(range=[0, 1], tickformat=".0%"),
@@ -1126,13 +1167,20 @@ def renderizar_aba_ml_deep(df_dados):
             margin=dict(l=15, r=15, t=60, b=50),
         )
         st.plotly_chart(fig_pr, use_container_width=True)
-        st.caption("Cada ponto representa um ponto de corte diferente. A linha mais alta indica maior precisão para aquele nível de captura; a linha tracejada mostra a proporção de qualificados no teste.")
 
-    st.markdown("#### Matriz de confusão")
+    _cabecalho_ajuda_ml(
+        "Acertos e erros por tipo de decisão",
+        "As linhas mostram o resultado real e as colunas mostram o que o modelo previu. Cada quadrado conta leads:\n\n"
+        "- **Real não qualificado + modelo não qualifica:** decisão correta.\n"
+        "- **Real não qualificado + modelo qualifica:** indicação incorreta.\n"
+        "- **Real qualificado + modelo não qualifica:** oportunidade não encontrada.\n"
+        "- **Real qualificado + modelo qualifica:** oportunidade encontrada.\n\n"
+        "A diagonal reúne os acertos. Os outros dois quadrados mostram erros de tipos diferentes. Números contam leads; cores mais fortes indicam contagens maiores.",
+    )
     matriz = metricas_clf['matriz_confusao']
     fig_matriz = go.Figure(go.Heatmap(
         z=matriz,
-        x=["Previsto: não qualifica", "Previsto: qualifica"],
+        x=["Modelo: não qualifica", "Modelo: qualifica"],
         y=["Real: não qualifica", "Real: qualifica"],
         colorscale="Blues",
         showscale=False,
@@ -1141,7 +1189,7 @@ def renderizar_aba_ml_deep(df_dados):
     for indice_linha, linha_matriz in enumerate(matriz):
         for indice_coluna, quantidade in enumerate(linha_matriz):
             fig_matriz.add_annotation(
-                x=["Previsto: não qualifica", "Previsto: qualifica"][indice_coluna],
+                x=["Modelo: não qualifica", "Modelo: qualifica"][indice_coluna],
                 y=["Real: não qualifica", "Real: qualifica"][indice_linha],
                 text=str(quantidade),
                 showarrow=False,
@@ -1153,13 +1201,16 @@ def renderizar_aba_ml_deep(df_dados):
         margin=dict(l=15, r=15, t=60, b=80),
     )
     st.plotly_chart(fig_matriz, use_container_width=True)
-    st.caption("A diagonal mostra as classificações corretas. Fora dela ficam os leads que o modelo deixou passar ou sinalizou sem qualificação.")
 
-    st.markdown("#### Análise secundária: estimativa de ganho")
+    _cabecalho_ajuda_ml(
+        "Estimativa de ganho (análise secundária)",
+        "Este modelo tenta estimar a expectativa de ganho. Ele é secundário e não decide se o lead será qualificado.\n\n"
+        "- **Ajuste da estimativa (R²):** mostra quanto o modelo acompanha as diferenças entre os valores observados. Quanto mais perto de 100%, melhor; um valor negativo indica resultado pior do que usar a média como referência.\n"
+        "- **Erro médio:** distância absoluta média entre cada estimativa e o valor observado, em dólares. Um erro de $300 significa que as estimativas ficaram, em média, cerca de $300 distantes. O número não mostra se o modelo costuma estimar acima ou abaixo.",
+    )
     reg1, reg2 = st.columns(2)
-    reg1.metric("Variação explicada no teste (R²)", f"{metricas_reg['r2'] * 100:.1f}%")
-    reg2.metric("Erro médio da estimativa", f"${metricas_reg['mae']:,.2f}")
-    st.caption("Este modelo estima valores de ganho e não altera a qualificação. O erro médio indica, em dólares, a distância média entre estimativas e valores observados.")
+    reg1.metric("Ajuste da estimativa (R²)", f"{metricas_reg['r2'] * 100:.1f}%")
+    reg2.metric("Erro médio da estimativa", "$" + "{:,.2f}".format(metricas_reg['mae']))
 
 if not df_geral.empty:
     # Faço esse corte em faixas de experiência para os gráficos de perfil não ficarem poluídos com dezenas de barras

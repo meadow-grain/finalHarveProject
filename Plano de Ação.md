@@ -7,7 +7,7 @@ Evoluir o projeto para uma apresentação acadêmica clara e reproduzível. O pl
 ## Estado atual observado
 
 - `pycodes/dashboard.py` contém seis áreas: visão executiva, inteligência geográfica, perfil de cliente ideal, gap financeiro, desempenho operacional e previsões com aprendizado de máquina.
-- O dashboard lê a tabela `leads` inteira do PostgreSQL, atualiza a página a cada 30 segundos, limpa os dados em memória e oferece recomendações via Gemini.
+- O dashboard lê a tabela `leads` inteira do PostgreSQL, atualiza a página a cada 2 minutos, limpa os dados em memória e oferece recomendações via Gemini.
 - `schemas.sql` define a tabela e índices PostgreSQL. `requirements.txt` também lista `psycopg[binary]`.
 - `pycodes/faking-placeholder.py` gera dados sintéticos sem conexão configurada com banco. O gerador real está na pasta irmã `faker` e usa regras e distribuições próprias.
 - O README ainda descreve MySQL, `PyMySQL` e um `scheduler.py`, que não existe na árvore atual. Assim, as instruções de execução não correspondem ao projeto presente.
@@ -44,7 +44,7 @@ Esta fase foi retirada do escopo por decisão do usuário. O projeto permanece f
 ### Fase 4 — Desempenho, qualidade e acabamento
 
 1. **Reduzir leituras desnecessárias — aplicado.** A consulta lista apenas as colunas usadas. O filtro por período no SQL ficou como evolução: a interface oferece qualquer período histórico e compara com a janela anterior, então a leitura completa preserva esses controles sem adicionar complexidade.
-2. **Aplicar cache com frescor explícito — aplicado.** A consulta e o ETL são cacheados juntos por 25 segundos; o painel informa o horário da carga, atualiza automaticamente a cada 30 segundos e oferece atualização manual.
+2. **Aplicar cache com frescor explícito — aplicado.** A consulta e o ETL são cacheados juntos por 25 segundos; o painel informa o horário da carga, atualiza automaticamente a cada 2 minutos e oferece atualização manual.
 3. **Separar responsabilidades — aplicado em partes.** Regras comerciais e validação dos modelos já estão em módulos próprios. A interface e o ETL permanecem juntos para evitar uma refatoração ampla nesta entrega.
 4. **Validar o esquema — mantido como evolução.** O schema já possui chave primária e índices de data, estado e qualificação. Novas restrições ou índices ficam para quando forem medidos contra dados e consultas maiores; nenhuma regra de negócio foi alterada.
 5. **Adicionar qualidade automatizada — aplicado em partes.** A suíte existente cobre regras comerciais e validação dos modelos. Testes isolados do ETL ficam para uma futura extração do pipeline, evitando acoplar testes ao carregamento do dashboard e do banco.
