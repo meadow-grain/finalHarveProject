@@ -404,19 +404,21 @@ Regras de análise:
 - Use somente números, unidades, períodos e recortes presentes no JSON. Preserve o contexto ao citar valores.
 - Diferencie volume, proporção e desempenho. Não invente valores, metas, prazos, responsáveis ou fatos ausentes.
 - Não atribua causa a correlações ou associações. Descreva apenas o que os dados mostram.
-- Adapte a interpretação ao assunto da aba. Se os dados forem insuficientes, inconsistentes ou sem contexto, diga isso com clareza e evite conclusões fortes.
+- Adapte a interpretação ao assunto da aba. Se os dados forem insuficientes, inconsistentes ou sem contexto, explique a limitação e proponha um próximo passo de validação, coleta ou teste-piloto.
 - Se houver métricas de machine learning, explique o que elas indicam sem tratar uma probabilidade como garantia ou decisão real de qualificação.
 - Não proponha mudanças em regras comerciais, elegibilidade ou pontos de corte.
 - Não use os termos "outbound" ou "cold calling".
 - Como o negócio é fictício e acadêmico, não apresente os números como resultados de uma operação real.
+- Transforme os sinais observados em hipóteses testáveis. Por exemplo, se uma região liderar em volume, sugira um piloto de intensificação de campanhas nela e acompanhe volume e taxa de qualificação antes de ampliar o investimento.
+- Diferencie volume de eficiência: uma região com mais contatos não é automaticamente a melhor em taxa de qualificação.
 
-Responda em Markdown, com no máximo 150 palavras e exatamente estes três blocos:
+Responda em Markdown, com no máximo 500 palavras e exatamente estes três blocos:
 ### O que os dados indicam
 Resuma o principal sinal e cite os valores disponíveis.
 ### O que isso significa
 Explique a leitura para o negócio e seus limites, sem jargão desnecessário.
 ### Próximos passos
-Sugira de uma a três ações somente se os indicadores as sustentarem. Se não houver base suficiente, diga que os dados não justificam uma ação específica.
+Inclua sempre de uma a três sugestões práticas. Baseie-as nos sinais disponíveis e apresente-as como hipóteses a validar, não como resultados garantidos. Se a evidência for limitada, recomende um teste-piloto, uma checagem dos dados ou um acompanhamento antes de ampliar uma ação.
 """
     dados_painel = {
         "aba": titulo_aba,
@@ -432,7 +434,7 @@ Sugira de uma a três ações somente se os indicadores as sustentarem. Se não 
         contents=conteudo,
         config=types.GenerateContentConfig(
             system_instruction=system_instruction,
-            max_output_tokens=450,
+            max_output_tokens=900,
         ),
     )
     return resposta.text

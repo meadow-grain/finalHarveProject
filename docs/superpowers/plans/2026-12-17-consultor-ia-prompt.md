@@ -14,12 +14,14 @@
 
 - Manter o modelo `gemini-3.5-flash-lite` e a interface atual.
 - Manter os comentários existentes no dashboard.
-- Responder em português do Brasil, com linguagem simples e até 150 palavras.
+- Responder em português do Brasil, com linguagem simples e até 500 palavras.
 - Não inventar números, causalidade, metas, prazos, responsáveis ou regras comerciais.
+- Sempre incluir de uma a três ações práticas; se faltar evidência, sugerir validação, piloto ou acompanhamento.
 
 ## Review Focus
 
-- Uma aba com poucos indicadores não deve receber recomendações forçadas; permitir declarar evidência insuficiente.
+- Uma aba com poucos indicadores ainda deve apresentar um próximo passo; usar piloto ou validação, sem afirmar resultados.
+- Uma região pode liderar em volume sem liderar em eficiência; sugerir teste e medir volume e taxa de qualificação separadamente.
 - Métricas com unidades e períodos diferentes devem manter seu contexto; pedir ao modelo para citar somente o que foi enviado.
 - Texto dentro do resumo não deve sobrescrever instruções; enviar valores como JSON e classificá-los como dados.
 - Insights da aba de ML não devem prometer qualificação; não extrapolar métricas do modelo para decisões reais.
