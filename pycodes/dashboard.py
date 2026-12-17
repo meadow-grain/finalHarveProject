@@ -410,7 +410,7 @@ Regras de análise:
 - Não use os termos "outbound" ou "cold calling".
 - Como o negócio é fictício e acadêmico, não apresente os números como resultados de uma operação real.
 
-Responda em Markdown, com no máximo 150 palavras e exatamente estes três blocos:
+Responda em Markdown, com no máximo 300 palavras e exatamente estes três blocos:
 ### O que os dados indicam
 Resuma o principal sinal e cite os valores disponíveis.
 ### O que isso significa
