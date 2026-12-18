@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 from sqlalchemy import create_engine
-from streamlit_autorefresh import st_autorefresh
+# from streamlit_autorefresh import st_autorefresh  # Reative após a apresentação.
 import plotly.express as px
 import plotly.graph_objects as go
 import datetime
@@ -24,8 +24,9 @@ from business_rules import (
 )
 from model_validation import dividir_temporalmente, avaliar_probabilidades, selecionar_limiar_f1
 
-# Aqui eu configuro o painel para se atualizar sozinho a cada 2 minutos, mantendo os dados sempre vivos
-st_autorefresh(interval=120000, limit=None, key="atualizacao_leads") 
+# Auto-refresh pausado para a apresentação. Para reativar, descomente a importação
+# acima e a linha abaixo; o intervalo configurado é de 2 minutos.
+# st_autorefresh(interval=120000, limit=None, key="atualizacao_leads")
 
 # Defini o título da aba e deixei o layout em modo wide para aproveitar melhor o espaço da tela
 st.set_page_config(page_title="Dashboard - Leasing", page_icon="📊", layout="wide")
